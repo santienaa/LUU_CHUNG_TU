@@ -120,6 +120,51 @@ if "voucher_df" not in st.session_state:
     st.session_state.voucher_df = pd.DataFrame(columns=STANDARD_COLS + ["_iso_date"])
 if "source_filename" not in st.session_state:
     st.session_state.source_filename = ""
+if "custom_cabinets" not in st.session_state:
+    st.session_state.custom_cabinets = []
+if "custom_drawers" not in st.session_state:
+    st.session_state.custom_drawers = {}  # {ten_tu: [ten_ngan_1, ...]}
+
+
+def register_cabinet_drawer(tu_name: str, ngan_name: str | None = None):
+    tu_clean = (tu_name or "").strip()
+    if not tu_clean or tu_clean == "Chưa phân tủ":
+        return
+    if tu_clean not in st.session_state.custom_cabinets:
+        st.session_state.custom_cabinets.append(tu_clean)
+    st.session_state.custom_drawers.setdefault(tu_clean, [])
+    ngan_clean = (ngan_name or "").strip()
+    if ngan_clean and ngan_clean != "Chưa phân ngăn":
+        if ngan_clean not in st.session_state.custom_drawers[tu_clean]:
+            st.session_state.custom_drawers[tu_clean].append(ngan_clean)
+
+
+def get_available_cabinets(df: pd.DataFrame) -> list[str]:
+    cabs = set(st.session_state.custom_cabinets)
+    if not df.empty:
+        for c in df["Tủ"].fillna("").astype(str).str.strip().unique():
+            if c and c != "Chưa phân tủ":
+                cabs.add(c)
+    return sorted(cabs)
+
+
+def get_available_drawers(df: pd.DataFrame, tu_name: str | None = None) -> list[str]:
+    drws = set()
+    if tu_name:
+        drws.update(st.session_state.custom_drawers.get(tu_name, []))
+        if not df.empty:
+            sub = df[df["Tủ"].fillna("").astype(str).str.strip() == tu_name]
+            for d in sub["Ngăn"].fillna("").astype(str).str.strip().unique():
+                if d and d != "Chưa phân ngăn":
+                    drws.add(d)
+    else:
+        for lst in st.session_state.custom_drawers.values():
+            drws.update(lst)
+        if not df.empty:
+            for d in df["Ngăn"].fillna("").astype(str).str.strip().unique():
+                if d and d != "Chưa phân ngăn":
+                    drws.add(d)
+    return sorted(drws)
 
 
 # ==========================================
@@ -371,6 +416,8 @@ with top2:
             )
             raw = pd.read_excel(uploaded, sheet_name=sheet_default)
             st.session_state.voucher_df = normalize_uploaded_df(raw)
+            for _, r in st.session_state.voucher_df.iterrows():
+                register_cabinet_drawer(r["Tủ"], r["Ngăn"])
             st.session_state.source_filename = uploaded.name
             st.session_state["_loaded_sig"] = file_sig
             st.rerun()
@@ -493,8 +540,8 @@ with tab_search:
 # ------------------------------------------
 with tab_edit:
     st.subheader("Thêm chứng từ mới")
-    existing_cabs = sorted([c for c in cur_df["Tủ"].unique() if c and c != "Chưa phân tủ"]) if not cur_df.empty else []
-    existing_drws = sorted([d for d in cur_df["Ngăn"].unique() if d and d != "Chưa phân ngăn"]) if not cur_df.empty else []
+    existing_cabs = get_available_cabinets(cur_df)
+    existing_drws = get_available_drawers(cur_df)
     existing_binders = sorted([b for b in cur_df["Tên Cuốn chứng từ"].unique() if b]) if not cur_df.empty else []
 
     with st.form("form_add_voucher", clear_on_submit=True):
@@ -522,6 +569,9 @@ with tab_edit:
             else:
                 final_cuon = new_cuon_txt.strip() or new_cuon_sel.strip()
                 iso_d = new_ngay.strftime("%Y-%m-%d")
+                tu_val = new_tu.strip() or "Chưa phân tủ"
+                ngan_val = new_ngan.strip() or "Chưa phân ngăn"
+                register_cabinet_drawer(tu_val, ngan_val)
                 add_row = pd.DataFrame(
                     [
                         {
@@ -531,8 +581,8 @@ with tab_edit:
                             "Loại Chứng từ": new_loai.strip(),
                             "Bộ phận": new_bp.strip(),
                             "Tên Cuốn chứng từ": final_cuon,
-                            "Tủ": new_tu.strip() or "Chưa phân tủ",
-                            "Ngăn": new_ngan.strip() or "Chưa phân ngăn",
+                            "Tủ": tu_val,
+                            "Ngăn": ngan_val,
                             "_iso_date": iso_d,
                         }
                     ]
@@ -562,12 +612,14 @@ with tab_edit:
             updated["Tên Cuốn chứng từ"] = updated["Tên Cuốn chứng từ"].fillna("").astype(str).str.strip()
             updated["Tủ"] = updated["Tủ"].fillna("").astype(str).str.strip().replace("", "Chưa phân tủ")
             updated["Ngăn"] = updated["Ngăn"].fillna("").astype(str).str.strip().replace("", "Chưa phân ngăn")
+            for _, r in updated.iterrows():
+                register_cabinet_drawer(r["Tủ"], r["Ngăn"])
             st.session_state.voucher_df = updated[STANDARD_COLS + ["_iso_date"]].reset_index(drop=True)
             st.success("Đã cập nhật bảng dữ liệu! Nhớ bấm **Tải file về lưu PC** khi hoàn tất.")
             st.rerun()
 
 # ------------------------------------------
-# TAB 3: 2 NÚT RIÊNG — TỰ ĐỘNG ĐẶT TÊN CUỐN & GÁN TỦ – NGĂN
+# TAB 3: ĐẶT TÊN CUỐN, TẠO TỦ – NGĂN & GÁN HÀNG LOẠT
 # ------------------------------------------
 with tab_binders:
     if cur_df.empty:
@@ -576,6 +628,7 @@ with tab_binders:
         blank_mask = cur_df["Tên Cuốn chứng từ"].fillna("").astype(str).str.strip() == ""
         blank_count = int(blank_mask.sum())
 
+        # --- KHỐI 1: NÚT TỰ ĐỘNG ĐẶT TÊN CUỐN (CHỈ CHO DÒNG ĐANG TRỐNG) ---
         st.subheader("1. Tự động đặt tên cuốn (chỉ áp dụng cho dòng còn trống 'Tên Cuốn chứng từ')")
         st.caption(f"Hiện có **{blank_count:,}** dòng đang để trống cột **Tên Cuốn chứng từ**.")
 
@@ -612,46 +665,119 @@ with tab_binders:
 
         st.divider()
 
-        st.subheader("2. Gán Tủ – Ngăn cho cuốn chứng từ")
-        all_cuon_list = sorted([x for x in cur_df["Tên Cuốn chứng từ"].fillna("").astype(str).str.strip().unique() if x])
-        all_tu_list = sorted([x for x in cur_df["Tủ"].fillna("").astype(str).str.strip().unique() if x and x != "Chưa phân tủ"])
-        all_ngan_list = sorted([x for x in cur_df["Ngăn"].fillna("").astype(str).str.strip().unique() if x and x != "Chưa phân ngăn"])
+        # --- KHỐI 2: TẠO TỦ – NGĂN DỄ NHÌN & GÁN CHO 1 HOẶC NHIỀU CUỐN ---
+        st.subheader("2. Tạo Tủ – Ngăn & Gán cho 1 hoặc nhiều cuốn chứng từ")
 
-        if not all_cuon_list:
-            st.info("Chưa có cuốn nào được đặt tên. Hãy dùng nút **Tự động đặt tên cuốn** ở trên hoặc nhập tên cuốn ở tab **Thêm / Sửa / Xóa chứng từ**.")
+        with st.expander("➕ Tạo nhanh Tủ mới hoặc Ngăn mới", expanded=False):
+            q_col1, q_col2 = st.columns(2)
+            with q_col1:
+                new_cab_input = st.text_input("Tên Tủ mới:", placeholder="Ví dụ: Tủ 02, Tủ Kế Toán...")
+                if st.button("Tạo Tủ mới"):
+                    if new_cab_input.strip():
+                        register_cabinet_drawer(new_cab_input.strip(), None)
+                        st.success(f"Đã thêm **{new_cab_input.strip()}** vào danh sách chọn Tủ.")
+                        st.rerun()
+                    else:
+                        st.warning("Vui lòng nhập tên Tủ.")
+            with q_col2:
+                cabs_for_drw = get_available_cabinets(cur_df)
+                target_cab_for_drw = st.selectbox(
+                    "Thuộc Tủ:",
+                    options=cabs_for_drw if cabs_for_drw else ["Tủ 01"],
+                    key="quick_drw_cab",
+                )
+                new_drw_input = st.text_input("Tên Ngăn mới:", placeholder="Ví dụ: Ngăn 1, Ngăn 2...")
+                if st.button("Tạo Ngăn mới"):
+                    if new_drw_input.strip():
+                        register_cabinet_drawer(target_cab_for_drw, new_drw_input.strip())
+                        st.success(f"Đã thêm **{new_drw_input.strip()}** vào **{target_cab_for_drw}**.")
+                        st.rerun()
+                    else:
+                        st.warning("Vui lòng nhập tên Ngăn.")
+
+        cuon_summary = (
+            cur_df[cur_df["Tên Cuốn chứng từ"].fillna("").astype(str).str.strip() != ""]
+            .groupby("Tên Cuốn chứng từ", as_index=False)
+            .agg(
+                so_ct_n=("Số CT", "nunique"),
+                tu_hien_tai=("Tủ", lambda s: ", ".join(sorted(set(x for x in s if x)))),
+                ngan_hien_tai=("Ngăn", lambda s: ", ".join(sorted(set(x for x in s if x)))),
+            )
+            .sort_values("Tên Cuốn chứng từ")
+        )
+
+        if cuon_summary.empty:
+            st.info("Chưa có cuốn nào được đặt tên. Hãy dùng nút **Tự động đặt tên cuốn** ở trên.")
         else:
-            g1, g2, g3 = st.columns(3)
-            with g1:
-                sel_cuon = st.selectbox("Chọn Tên cuốn chứng từ:", options=all_cuon_list)
-            with g2:
-                tu_choices = all_tu_list + ["+ Nhập tên Tủ mới..."]
-                sel_tu_drop = st.selectbox("Chọn Tủ:", options=tu_choices)
-                final_tu = (
-                    st.text_input("Nhập tên Tủ mới:", placeholder="Ví dụ: Tủ 02")
-                    if sel_tu_drop == "+ Nhập tên Tủ mới..."
-                    else sel_tu_drop
+            cuon_label_to_name = {
+                f"{r['Tên Cuốn chứng từ']}  —  [Hiện tại: {r['tu_hien_tai']} / {r['ngan_hien_tai']} | {int(r['so_ct_n'])} Số CT]": r["Tên Cuốn chứng từ"]
+                for _, r in cuon_summary.iterrows()
+            }
+            cuon_display_list = list(cuon_label_to_name.keys())
+
+            sel_cuon_labels = st.multiselect(
+                "Chọn 1 hoặc nhiều cuốn chứng từ cần gán vị trí:",
+                options=cuon_display_list,
+                placeholder="Chọn 1 hoặc nhiều cuốn...",
+            )
+
+            all_cabs = get_available_cabinets(cur_df)
+            if not all_cabs:
+                all_cabs = ["Tủ 01"]
+
+            g_cab_col, g_drw_col = st.columns(2)
+            with g_cab_col:
+                cab_choices = all_cabs + ["+ Nhập tên Tủ mới..."]
+                sel_cab_opt = st.selectbox("Chọn Tủ lưu trữ:", options=cab_choices)
+                final_cab = (
+                    st.text_input("Nhập tên Tủ mới:", placeholder="Ví dụ: Tủ 02", key="assign_new_cab")
+                    if sel_cab_opt == "+ Nhập tên Tủ mới..."
+                    else sel_cab_opt
                 )
-            with g3:
-                ngan_choices = all_ngan_list + ["+ Nhập tên Ngăn mới..."]
-                sel_ngan_drop = st.selectbox("Chọn Ngăn:", options=ngan_choices)
-                final_ngan = (
-                    st.text_input("Nhập tên Ngăn mới:", placeholder="Ví dụ: Ngăn 2")
-                    if sel_ngan_drop == "+ Nhập tên Ngăn mới..."
-                    else sel_ngan_drop
+
+            cab_for_drw_lookup = (final_cab or "").strip() if sel_cab_opt == "+ Nhập tên Tủ mới..." else sel_cab_opt
+            drws_in_cab = get_available_drawers(cur_df, cab_for_drw_lookup)
+            if not drws_in_cab:
+                drws_in_cab = get_available_drawers(cur_df)
+            if not drws_in_cab:
+                drws_in_cab = ["Ngăn 1"]
+
+            with g_drw_col:
+                drw_choices = drws_in_cab + ["+ Nhập tên Ngăn mới..."]
+                sel_drw_opt = st.selectbox("Chọn Ngăn lưu trữ:", options=drw_choices)
+                final_drw = (
+                    st.text_input("Nhập tên Ngăn mới:", placeholder="Ví dụ: Ngăn 2", key="assign_new_drw")
+                    if sel_drw_opt == "+ Nhập tên Ngăn mới..."
+                    else sel_drw_opt
                 )
+
+            cab_clean = (final_cab or "").strip()
+            drw_clean = (final_drw or "").strip()
+
+            st.info(
+                f"📍 **Vị trí đích:** **{cab_clean or '(chưa chọn Tủ)'}** ➔ **{drw_clean or '(chưa chọn Ngăn)'}**  |  "
+                f"**Số cuốn đã chọn:** **{len(sel_cuon_labels)}** cuốn"
+            )
 
             if st.button("✅ Xác nhận gán Tủ – Ngăn", type="primary"):
-                tu_clean = (final_tu or "").strip()
-                ngan_clean = (final_ngan or "").strip()
-                if not tu_clean or not ngan_clean:
+                if not sel_cuon_labels:
+                    st.error("Vui lòng chọn ít nhất **1 cuốn chứng từ**.")
+                elif not cab_clean or not drw_clean:
                     st.error("Vui lòng chọn hoặc nhập đầy đủ **Tủ** và **Ngăn**.")
                 else:
+                    target_cuon_names = [cuon_label_to_name[lbl] for lbl in sel_cuon_labels]
+                    register_cabinet_drawer(cab_clean, drw_clean)
+
                     df_u = st.session_state.voucher_df.copy()
-                    m_cuon = df_u["Tên Cuốn chứng từ"].fillna("").astype(str).str.strip() == sel_cuon
-                    df_u.loc[m_cuon, "Tủ"] = tu_clean
-                    df_u.loc[m_cuon, "Ngăn"] = ngan_clean
+                    m_cuon = df_u["Tên Cuốn chứng từ"].fillna("").astype(str).str.strip().isin(target_cuon_names)
+                    df_u.loc[m_cuon, "Tủ"] = cab_clean
+                    df_u.loc[m_cuon, "Ngăn"] = drw_clean
                     st.session_state.voucher_df = df_u
-                    st.success(f"Đã xác nhận gán **{sel_cuon}** vào **{tu_clean} - {ngan_clean}** ({int(m_cuon.sum()):,} dòng).")
+
+                    st.success(
+                        f"Đã xác nhận gán **{len(target_cuon_names)}** cuốn ({int(m_cuon.sum()):,} dòng) "
+                        f"vào **{cab_clean} ➔ {drw_clean}**!"
+                    )
                     st.rerun()
 
         st.divider()
