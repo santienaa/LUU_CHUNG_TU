@@ -123,7 +123,7 @@ if "source_filename" not in st.session_state:
 if "custom_cabinets" not in st.session_state:
     st.session_state.custom_cabinets = []
 if "custom_drawers" not in st.session_state:
-    st.session_state.custom_drawers = {}  # {ten_tu: [ten_ngan_1, ...]}
+    st.session_state.custom_drawers = {}
 
 
 def register_cabinet_drawer(tu_name: str, ngan_name: str | None = None):
@@ -665,7 +665,7 @@ with tab_binders:
 
         st.divider()
 
-        # --- KHỐI 2: TẠO TỦ – NGĂN DỄ NHÌN & GÁN CHO 1 HOẶC NHIỀU CUỐN ---
+        # --- KHỐI 2: TẠO TỦ – NGĂN & CHỌN CUỐN DỌC CÓ TÔ MÀU ---
         st.subheader("2. Tạo Tủ – Ngăn & Gán cho 1 hoặc nhiều cuốn chứng từ")
 
         with st.expander("➕ Tạo nhanh Tủ mới hoặc Ngăn mới", expanded=False):
@@ -704,22 +704,79 @@ with tab_binders:
                 ngan_hien_tai=("Ngăn", lambda s: ", ".join(sorted(set(x for x in s if x)))),
             )
             .sort_values("Tên Cuốn chứng từ")
+            .reset_index(drop=True)
         )
 
         if cuon_summary.empty:
             st.info("Chưa có cuốn nào được đặt tên. Hãy dùng nút **Tự động đặt tên cuốn** ở trên.")
         else:
-            cuon_label_to_name = {
-                f"{r['Tên Cuốn chứng từ']}  —  [Hiện tại: {r['tu_hien_tai']} / {r['ngan_hien_tai']} | {int(r['so_ct_n'])} Số CT]": r["Tên Cuốn chứng từ"]
-                for _, r in cuon_summary.iterrows()
-            }
-            cuon_display_list = list(cuon_label_to_name.keys())
-
-            sel_cuon_labels = st.multiselect(
-                "Chọn 1 hoặc nhiều cuốn chứng từ cần gán vị trí:",
-                options=cuon_display_list,
-                placeholder="Chọn 1 hoặc nhiều cuốn...",
+            st.markdown(
+                textwrap.dedent("""
+                <style>
+                .picked-binder-row {
+                    background-color: #dcfce7;
+                    border-left: 4px solid #16a34a;
+                    color: #14532d;
+                    padding: 6px 10px;
+                    margin: 2px 0 6px 0;
+                    border-radius: 6px;
+                    font-size: 0.9rem;
+                    font-weight: 600;
+                }
+                .unpicked-binder-row {
+                    background-color: #f8fafc;
+                    border-left: 3px solid #cbd5e1;
+                    color: #334155;
+                    padding: 5px 10px;
+                    margin: 2px 0 6px 0;
+                    border-radius: 6px;
+                    font-size: 0.9rem;
+                }
+                </style>
+                """),
+                unsafe_allow_html=True,
             )
+
+            st.markdown("**Danh sách cuốn (tick 1 hoặc nhiều cuốn theo chiều dọc — cuốn được chọn sẽ tô màu xanh nổi bật):**")
+
+            btn_s1, btn_s2, _ = st.columns([1.0, 1.0, 4.0])
+            with btn_s1:
+                if st.button("☑️ Chọn tất cả", key="btn_pick_all_cuon"):
+                    for i in range(len(cuon_summary)):
+                        st.session_state[f"chk_cuon_{i}"] = True
+                    st.rerun()
+            with btn_s2:
+                if st.button("⬜ Bỏ chọn tất cả", key="btn_unpick_all_cuon"):
+                    for i in range(len(cuon_summary)):
+                        st.session_state[f"chk_cuon_{i}"] = False
+                    st.rerun()
+
+            selected_cuon_names: list[str] = []
+            with st.container(height=250):
+                for idx, r in cuon_summary.iterrows():
+                    c_name = r["Tên Cuốn chứng từ"]
+                    chk_key = f"chk_cuon_{idx}"
+                    is_checked = bool(st.session_state.get(chk_key, False))
+
+                    col_chk, col_lbl = st.columns([0.06, 0.94])
+                    with col_chk:
+                        checked_val = st.checkbox(
+                            f"Chọn {c_name}",
+                            value=is_checked,
+                            key=chk_key,
+                            label_visibility="collapsed",
+                        )
+                    with col_lbl:
+                        row_cls = "picked-binder-row" if checked_val else "unpicked-binder-row"
+                        icon = "✅ " if checked_val else ""
+                        st.markdown(
+                            f'<div class="{row_cls}">{icon}{c_name} '
+                            f'<span style="font-weight:400;font-size:0.82rem;">'
+                            f'— Hiện tại: {r["tu_hien_tai"]} / {r["ngan_hien_tai"]} ({int(r["so_ct_n"])} Số CT)</span></div>',
+                            unsafe_allow_html=True,
+                        )
+                    if checked_val:
+                        selected_cuon_names.append(c_name)
 
             all_cabs = get_available_cabinets(cur_df)
             if not all_cabs:
@@ -756,26 +813,24 @@ with tab_binders:
 
             st.info(
                 f"📍 **Vị trí đích:** **{cab_clean or '(chưa chọn Tủ)'}** ➔ **{drw_clean or '(chưa chọn Ngăn)'}**  |  "
-                f"**Số cuốn đã chọn:** **{len(sel_cuon_labels)}** cuốn"
+                f"**Số cuốn đã chọn:** **{len(selected_cuon_names)}** cuốn"
             )
 
             if st.button("✅ Xác nhận gán Tủ – Ngăn", type="primary"):
-                if not sel_cuon_labels:
-                    st.error("Vui lòng chọn ít nhất **1 cuốn chứng từ**.")
+                if not selected_cuon_names:
+                    st.error("Vui lòng tick chọn ít nhất **1 cuốn chứng từ**.")
                 elif not cab_clean or not drw_clean:
                     st.error("Vui lòng chọn hoặc nhập đầy đủ **Tủ** và **Ngăn**.")
                 else:
-                    target_cuon_names = [cuon_label_to_name[lbl] for lbl in sel_cuon_labels]
                     register_cabinet_drawer(cab_clean, drw_clean)
-
                     df_u = st.session_state.voucher_df.copy()
-                    m_cuon = df_u["Tên Cuốn chứng từ"].fillna("").astype(str).str.strip().isin(target_cuon_names)
+                    m_cuon = df_u["Tên Cuốn chứng từ"].fillna("").astype(str).str.strip().isin(selected_cuon_names)
                     df_u.loc[m_cuon, "Tủ"] = cab_clean
                     df_u.loc[m_cuon, "Ngăn"] = drw_clean
                     st.session_state.voucher_df = df_u
 
                     st.success(
-                        f"Đã xác nhận gán **{len(target_cuon_names)}** cuốn ({int(m_cuon.sum()):,} dòng) "
+                        f"Đã xác nhận gán **{len(selected_cuon_names)}** cuốn ({int(m_cuon.sum()):,} dòng) "
                         f"vào **{cab_clean} ➔ {drw_clean}**!"
                     )
                     st.rerun()
