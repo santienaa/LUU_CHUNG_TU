@@ -129,11 +129,13 @@ def filter_by_columns(
     df: pd.DataFrame,
     so_ct_q: str,
     loai_ct_q: str,
-    ngay_ct_q: str,
+    tu_ngay_q: str,
+    den_ngay_q: str,
     cuon_q: str,
-) -> pd.DataFrame:
+):
+    """Trả về (filtered_df, has_any_filter, date_error_msg)."""
     if df.empty:
-        return pd.DataFrame()
+        return pd.DataFrame(), False, None
 
     mask = pd.Series(True, index=df.index)
     has_any_filter = False
@@ -147,26 +149,37 @@ def filter_by_columns(
         has_any_filter = True
         mask &= df["Loại Chứng từ"].astype(str) == loai_ct_q
 
-    n_ct = (ngay_ct_q or "").strip()
-    if n_ct:
+    t_raw = (tu_ngay_q or "").strip()
+    d_raw = (den_ngay_q or "").strip()
+    t_iso = parse_vn_date(t_raw) if t_raw else None
+    d_iso = parse_vn_date(d_raw) if d_raw else None
+
+    if t_raw and not t_iso:
+        return pd.DataFrame(), True, f"'Từ ngày' không hợp lệ: '{t_raw}' (nhập dạng DD/MM/YYYY hoặc YYYY-MM-DD)."
+    if d_raw and not d_iso:
+        return pd.DataFrame(), True, f"'Đến ngày' không hợp lệ: '{d_raw}' (nhập dạng DD/MM/YYYY hoặc YYYY-MM-DD)."
+    if t_iso and d_iso and t_iso > d_iso:
+        return pd.DataFrame(), True, "'Từ ngày' không được lớn hơn 'Đến ngày'."
+
+    if t_iso or d_iso:
         has_any_filter = True
-        parsed_iso = parse_vn_date(n_ct)
-        m_vn = df["Ngày CT"].astype(str).str.lower().str.contains(n_ct.lower(), na=False, regex=False)
-        if parsed_iso:
-            m_iso = df["_iso_date"].fillna("").astype(str) == parsed_iso
-            mask &= (m_vn | m_iso)
-        else:
-            mask &= m_vn
+        row_iso = df["_iso_date"].fillna("")
+        if t_iso and d_iso:
+            mask &= (row_iso != "") & (row_iso >= t_iso) & (row_iso <= d_iso)
+        elif t_iso:
+            mask &= (row_iso != "") & (row_iso >= t_iso)
+        elif d_iso:
+            mask &= (row_iso != "") & (row_iso <= d_iso)
 
     if cuon_q and cuon_q != "Tất cả":
         has_any_filter = True
         mask &= df["Tên Cuốn chứng từ"].astype(str) == cuon_q
 
     if not has_any_filter:
-        return pd.DataFrame()
+        return pd.DataFrame(), False, None
 
     out = df[mask].copy()
-    return out.sort_values(["_iso_date", "Loại Chứng từ", "Số CT", "STT"], na_position="last").reset_index(drop=True)
+    return out.sort_values(["_iso_date", "Loại Chứng từ", "Số CT", "STT"], na_position="last").reset_index(drop=True), True, None
 
 
 def render_visual_map(
@@ -175,6 +188,8 @@ def render_visual_map(
     active_drw: str | None = None,
     active_binder: str | None = None,
     only_active_cab: bool = False,
+    only_active_drw: bool = False,
+    matched_pairs: set[tuple[str, str]] | None = None,
 ):
     if df.empty:
         st.info("Chưa có dữ liệu vị trí Tủ – Ngăn để mô phỏng.")
@@ -267,8 +282,18 @@ def render_visual_map(
         is_cab_hit = active_cab is not None and cab_name == active_cab
         box_cls = "cab-box-active" if is_cab_hit else "cab-box"
 
+        drw_names = sorted(cab_sub["Ngăn"].dropna().unique().tolist())
+        if only_active_drw and (active_drw is not None or matched_pairs):
+            filtered_drws = []
+            for d_name in drw_names:
+                in_selected = is_cab_hit and active_drw is not None and d_name == active_drw
+                in_matched = matched_pairs is not None and (cab_name, d_name) in matched_pairs
+                if in_selected or in_matched:
+                    filtered_drws.append(d_name)
+            drw_names = filtered_drws
+
         drawers_html = []
-        for drw_name in sorted(cab_sub["Ngăn"].dropna().unique().tolist()):
+        for drw_name in drw_names:
             drw_sub = cab_sub[cab_sub["Ngăn"] == drw_name]
             is_drw_hit = is_cab_hit and active_drw is not None and drw_name == active_drw
             drw_cls = "drawer-card-active" if is_drw_hit else "drawer-card"
@@ -299,6 +324,9 @@ def render_visual_map(
                 f"</div>"
             )
             drawers_html.append(drawer_block)
+
+        if only_active_drw and not drawers_html:
+            continue
 
         cab_html = (
             f'<div class="{box_cls}">'
@@ -389,26 +417,31 @@ with tab_search:
     loai_options = ["Tất cả"] + sorted([x for x in cur_df["Loại Chứng từ"].dropna().unique() if str(x).strip() != ""]) if not cur_df.empty else ["Tất cả"]
     cuon_options = ["Tất cả"] + sorted([x for x in cur_df["Tên Cuốn chứng từ"].dropna().unique() if str(x).strip() != ""]) if not cur_df.empty else ["Tất cả"]
 
-    f1, f2, f3, f4 = st.columns([1.3, 1.5, 1.2, 1.6])
+    f1, f2, f3_from, f3_to, f4 = st.columns([1.2, 1.4, 1.0, 1.0, 1.5])
     with f1:
         f_so_ct = st.text_input("Số CT", placeholder="Ví dụ: BC00001/01")
     with f2:
         f_loai_ct = st.selectbox("Loại Chứng từ", options=loai_options, index=0)
-    with f3:
-        f_ngay_ct = st.text_input("Ngày CT", placeholder="Ví dụ: 01/01/2026")
+    with f3_from:
+        f_tu_ngay = st.text_input("Từ ngày", placeholder="01/01/2026")
+    with f3_to:
+        f_den_ngay = st.text_input("Đến ngày", placeholder="31/01/2026")
     with f4:
         f_cuon = st.selectbox("Tên Cuốn chứng từ", options=cuon_options, index=0)
 
-    o1, o2, _ = st.columns([1.2, 1.2, 2.6])
+    o1, o2, o3, _ = st.columns([1.2, 1.3, 1.2, 1.3])
     with o1:
         only_cab = st.checkbox("Chỉ hiện Tủ chứa kết quả", value=True)
     with o2:
+        only_drw = st.checkbox("Chỉ hiện Ngăn chứa kết quả", value=False)
+    with o3:
         show_all = st.checkbox("Hiện toàn bộ sơ đồ", value=False)
 
-    hit_df = filter_by_columns(cur_df, f_so_ct, f_loai_ct, f_ngay_ct, f_cuon)
-    has_filter = bool((f_so_ct or "").strip() or f_loai_ct != "Tất cả" or (f_ngay_ct or "").strip() or f_cuon != "Tất cả")
+    hit_df, has_filter, date_err = filter_by_columns(cur_df, f_so_ct, f_loai_ct, f_tu_ngay, f_den_ngay, f_cuon)
 
-    if has_filter:
+    if date_err:
+        st.error(date_err)
+    elif has_filter:
         if hit_df.empty:
             st.warning("Không tìm thấy chứng từ nào khớp với điều kiện lọc hiện tại.")
             if show_all:
@@ -430,6 +463,7 @@ with tab_search:
             ]
             chosen_pos = st.selectbox("🎯 Chọn vị trí để làm nổi bật trên sơ đồ:", pos_options)
             p_row = pos_grp.iloc[pos_options.index(chosen_pos)]
+            matched_pairs_set = set(zip(pos_src["Tủ"].astype(str), pos_src["Ngăn"].astype(str)))
 
             m1, m2, m3 = st.columns(3)
             m1.metric("Tủ lưu trữ", p_row["Tủ"])
@@ -443,12 +477,14 @@ with tab_search:
                 active_drw=p_row["Ngăn"],
                 active_binder=p_row["_cuon_label"],
                 only_active_cab=only_cab,
+                only_active_drw=only_drw,
+                matched_pairs=matched_pairs_set,
             )
 
             st.subheader("📋 Danh sách chứng từ tìm được")
             st.dataframe(hit_df[STANDARD_COLS], use_container_width=True, hide_index=True)
     else:
-        st.info("Nhập **Số CT**, **Ngày CT**, hoặc chọn **Loại Chứng từ** / **Tên Cuốn chứng từ** ở các ô trên để lọc.")
+        st.info("Nhập **Số CT**, khoảng **Từ ngày / Đến ngày**, hoặc chọn **Loại Chứng từ** / **Tên Cuốn chứng từ** ở các ô trên để lọc.")
         if show_all:
             render_visual_map(cur_df)
 
@@ -540,7 +576,6 @@ with tab_binders:
         blank_mask = cur_df["Tên Cuốn chứng từ"].fillna("").astype(str).str.strip() == ""
         blank_count = int(blank_mask.sum())
 
-        # --- KHỐI 1: NÚT TỰ ĐỘNG ĐẶT TÊN CUỐN (CHỈ CHO DÒNG ĐANG TRỐNG) ---
         st.subheader("1. Tự động đặt tên cuốn (chỉ áp dụng cho dòng còn trống 'Tên Cuốn chứng từ')")
         st.caption(f"Hiện có **{blank_count:,}** dòng đang để trống cột **Tên Cuốn chứng từ**.")
 
@@ -577,7 +612,6 @@ with tab_binders:
 
         st.divider()
 
-        # --- KHỐI 2: GÁN TỦ – NGĂN CHO CUỐN ĐƯỢC CHỌN TỪ DROPLIST ---
         st.subheader("2. Gán Tủ – Ngăn cho cuốn chứng từ")
         all_cuon_list = sorted([x for x in cur_df["Tên Cuốn chứng từ"].fillna("").astype(str).str.strip().unique() if x])
         all_tu_list = sorted([x for x in cur_df["Tủ"].fillna("").astype(str).str.strip().unique() if x and x != "Chưa phân tủ"])
