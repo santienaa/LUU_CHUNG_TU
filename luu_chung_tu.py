@@ -50,7 +50,7 @@ def fmt_vn_date(iso_str):
 
 
 def make_template_excel() -> bytes:
-    """Tạo file Excel mẫu trống đúng chuẩn cột (kèm 1 dòng hướng dẫn dễ xóa)."""
+    """Tạo file Excel mẫu đúng chuẩn cột."""
     guide_df = pd.DataFrame(
         [
             {
@@ -59,7 +59,7 @@ def make_template_excel() -> bytes:
                 "Ngày CT": "01/01/2026",
                 "Loại Chứng từ": "BÁO CÓ NGÂN HÀNG",
                 "Bộ phận": "ND",
-                "Tên Cuốn chứng từ": "Cuốn BC T01/2026 (01/01/2026 - 31/01/2026)",
+                "Tên Cuốn chứng từ": "Cuốn BÁO CÓ NGÂN HÀNG (01/01/2026 - 31/01/2026)",
                 "Tủ": "Tủ 01",
                 "Ngăn": "Ngăn 1",
             }
@@ -84,11 +84,10 @@ def export_data_excel(df: pd.DataFrame) -> bytes:
 
 
 def normalize_uploaded_df(raw_df: pd.DataFrame) -> pd.DataFrame:
-    """Chuẩn hóa dữ liệu từ file người dùng upload lên (không thêm dữ liệu có sẵn)."""
+    """Chuẩn hóa dữ liệu từ file người dùng upload lên (giữ nguyên trống nếu Tên Cuốn chứng từ trống)."""
     df = raw_df.copy()
     df.columns = [str(c).strip() for c in df.columns]
 
-    # Tương thích nếu file cũ dùng 'kvct' không có cột Tủ / Ngăn / Tên Cuốn chứng từ
     for col in STANDARD_COLS:
         if col not in df.columns:
             df[col] = ""
@@ -102,8 +101,6 @@ def normalize_uploaded_df(raw_df: pd.DataFrame) -> pd.DataFrame:
     df["Ngăn"] = df["Ngăn"].fillna("").astype(str).str.strip()
 
     iso_dates = df["Ngày CT"].apply(parse_vn_date)
-    df["Ngày CT"] = iso_dates.apply(lambda x: fmt_vn_date(x) if x else str(df.loc[iso_dates[iso_dates.isna()].index, "Ngày CT"]) if False else "")
-    # Gán chuẩn lại Ngày CT theo từng dòng an toàn
     clean_dates = []
     for raw_d, iso_d in zip(raw_df["Ngày CT"], iso_dates):
         if iso_d:
@@ -112,11 +109,6 @@ def normalize_uploaded_df(raw_df: pd.DataFrame) -> pd.DataFrame:
             clean_dates.append("" if pd.isna(raw_d) else str(raw_d).strip())
     df["Ngày CT"] = clean_dates
 
-    # Gợi ý tên cuốn nếu cột Tên Cuốn chứng từ đang trống
-    mask_empty_binder = (df["Tên Cuốn chứng từ"] == "") & (df["Loại Chứng từ"] != "")
-    df.loc[mask_empty_binder, "Tên Cuốn chứng từ"] = (
-        "Cuốn " + df.loc[mask_empty_binder, "Loại Chứng từ"]
-    )
     df.loc[df["Tủ"] == "", "Tủ"] = "Chưa phân tủ"
     df.loc[df["Ngăn"] == "", "Ngăn"] = "Chưa phân ngăn"
 
@@ -131,29 +123,59 @@ if "source_filename" not in st.session_state:
 
 
 # ==========================================
-# 2. TÌM KIẾM & MÔ PHỎNG TRỰC QUAN TỦ - NGĂN
+# 2. LỌC THEO TỪNG CỘT & MÔ PHỎNG TỦ - NGĂN
 # ==========================================
-def search_in_memory(df: pd.DataFrame, query_text: str) -> pd.DataFrame:
-    q = (query_text or "").strip()
-    if not q or df.empty:
+def filter_by_columns(
+    df: pd.DataFrame,
+    so_ct_q: str,
+    loai_ct_q: str,
+    ngay_ct_q: str,
+    cuon_q: str,
+) -> pd.DataFrame:
+    if df.empty:
         return pd.DataFrame()
 
-    ql = q.lower()
-    parsed_iso = parse_vn_date(q)
+    mask = pd.Series(True, index=df.index)
+    has_any_filter = False
 
-    m_so_ct = df["Số CT"].astype(str).str.lower().str.contains(ql, na=False, regex=False)
-    m_loai = df["Loại Chứng từ"].astype(str).str.lower().str.contains(ql, na=False, regex=False)
-    m_cuon = df["Tên Cuốn chứng từ"].astype(str).str.lower().str.contains(ql, na=False, regex=False)
-    m_ngay_vn = df["Ngày CT"].astype(str).str.lower().str.contains(ql, na=False, regex=False)
-    m_ngay_iso = (
-        df["_iso_date"].fillna("").astype(str).str.contains(parsed_iso if parsed_iso else q, na=False, regex=False)
-    )
+    s_ct = (so_ct_q or "").strip().lower()
+    if s_ct:
+        has_any_filter = True
+        mask &= df["Số CT"].astype(str).str.lower().str.contains(s_ct, na=False, regex=False)
 
-    out = df[m_so_ct | m_loai | m_cuon | m_ngay_vn | m_ngay_iso].copy()
+    if loai_ct_q and loai_ct_q != "Tất cả":
+        has_any_filter = True
+        mask &= df["Loại Chứng từ"].astype(str) == loai_ct_q
+
+    n_ct = (ngay_ct_q or "").strip()
+    if n_ct:
+        has_any_filter = True
+        parsed_iso = parse_vn_date(n_ct)
+        m_vn = df["Ngày CT"].astype(str).str.lower().str.contains(n_ct.lower(), na=False, regex=False)
+        if parsed_iso:
+            m_iso = df["_iso_date"].fillna("").astype(str) == parsed_iso
+            mask &= (m_vn | m_iso)
+        else:
+            mask &= m_vn
+
+    if cuon_q and cuon_q != "Tất cả":
+        has_any_filter = True
+        mask &= df["Tên Cuốn chứng từ"].astype(str) == cuon_q
+
+    if not has_any_filter:
+        return pd.DataFrame()
+
+    out = df[mask].copy()
     return out.sort_values(["_iso_date", "Loại Chứng từ", "Số CT", "STT"], na_position="last").reset_index(drop=True)
 
 
-def render_visual_map(df: pd.DataFrame, active_cab: str | None = None, active_drw: str | None = None, active_binder: str | None = None, only_active_cab: bool = False):
+def render_visual_map(
+    df: pd.DataFrame,
+    active_cab: str | None = None,
+    active_drw: str | None = None,
+    active_binder: str | None = None,
+    only_active_cab: bool = False,
+):
     if df.empty:
         st.info("Chưa có dữ liệu vị trí Tủ – Ngăn để mô phỏng.")
         return
@@ -252,13 +274,17 @@ def render_visual_map(df: pd.DataFrame, active_cab: str | None = None, active_dr
             drw_cls = "drawer-card-active" if is_drw_hit else "drawer-card"
             hit_badge = '<span class="badge-hit">VỊ TRÍ CHỨNG TỪ</span>' if is_drw_hit else ""
 
+            drw_with_binder = drw_sub.copy()
+            drw_with_binder["_binder_show"] = drw_with_binder["Tên Cuốn chứng từ"].apply(
+                lambda x: x if str(x).strip() else "(Chưa đặt tên cuốn)"
+            )
             binder_grp = (
-                drw_sub.groupby("Tên Cuốn chứng từ", as_index=False)
+                drw_with_binder.groupby("_binder_show", as_index=False)
                 .agg(so_ct_n=("Số CT", "nunique"), dong_n=("Số CT", "count"))
             )
             pills = []
             for _, b_row in binder_grp.iterrows():
-                b_name = b_row["Tên Cuốn chứng từ"]
+                b_name = b_row["_binder_show"]
                 is_b_hit = is_drw_hit and active_binder is not None and b_name == active_binder
                 p_cls = "binder-pill-active" if is_b_hit else "binder-pill"
                 mark = "📍 " if is_b_hit else "📘 "
@@ -310,7 +336,11 @@ with top2:
         file_sig = f"{uploaded.name}_{uploaded.size}"
         if st.session_state.get("_loaded_sig") != file_sig:
             xl = pd.ExcelFile(uploaded)
-            sheet_default = "chung_tu" if "chung_tu" in xl.sheet_names else ("kvct" if "kvct" in xl.sheet_names else xl.sheet_names[0])
+            sheet_default = (
+                "chung_tu"
+                if "chung_tu" in xl.sheet_names
+                else ("kvct" if "kvct" in xl.sheet_names else xl.sheet_names[0])
+            )
             raw = pd.read_excel(uploaded, sheet_name=sheet_default)
             st.session_state.voucher_df = normalize_uploaded_df(raw)
             st.session_state.source_filename = uploaded.name
@@ -338,73 +368,87 @@ cur_df = st.session_state.voucher_df
 if cur_df.empty:
     st.warning("Chưa có dữ liệu nào được tải lên. Hãy bấm **Tải file Excel mẫu** hoặc **Upload file chứng từ từ PC** để bắt đầu.")
 else:
+    named_binders_count = cur_df["Tên Cuốn chứng từ"].astype(str).str.strip().replace("", pd.NA).nunique()
     st.caption(
         f"Đang làm việc trên **{len(cur_df):,}** dòng | **{cur_df['Số CT'].nunique():,}** Số CT | "
-        f"**{cur_df['Tên Cuốn chứng từ'].nunique():,}** Cuốn | Nguồn: `{st.session_state.source_filename or 'Chưa lưu file'}`"
+        f"**{named_binders_count:,}** Cuốn đã đặt tên | Nguồn: `{st.session_state.source_filename or 'Chưa lưu file'}`"
     )
 
 tab_search, tab_edit, tab_binders = st.tabs([
     "🔍 Tra cứu & Mô phỏng vị trí",
     "✏️ Thêm / Sửa / Xóa chứng từ",
-    "📘 Đóng cuốn & Gán Tủ – Ngăn hàng loạt",
+    "📘 Tự động đặt tên cuốn & Gán Tủ – Ngăn",
 ])
 
 # ------------------------------------------
-# TAB 1: TRA CỨU & MÔ PHỎNG TRỰC QUAN
+# TAB 1: TRA CỨU THEO TỪNG CỘT & MÔ PHỎNG
 # ------------------------------------------
 with tab_search:
-    c_q, c_o1, c_o2 = st.columns([2.6, 1.2, 1.2])
-    with c_q:
-        q_val = st.text_input(
-            "Gõ 1 thông tin: Số CT, Loại Chứng từ, hoặc Ngày CT",
-            placeholder="Ví dụ: BC00001/01  |  BÁO CÓ NGÂN HÀNG  |  01/01/2026",
-        )
-    with c_o1:
-        st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
+    st.subheader("Nhập / chọn thông tin lọc theo từng cột")
+
+    loai_options = ["Tất cả"] + sorted([x for x in cur_df["Loại Chứng từ"].dropna().unique() if str(x).strip() != ""]) if not cur_df.empty else ["Tất cả"]
+    cuon_options = ["Tất cả"] + sorted([x for x in cur_df["Tên Cuốn chứng từ"].dropna().unique() if str(x).strip() != ""]) if not cur_df.empty else ["Tất cả"]
+
+    f1, f2, f3, f4 = st.columns([1.3, 1.5, 1.2, 1.6])
+    with f1:
+        f_so_ct = st.text_input("Số CT", placeholder="Ví dụ: BC00001/01")
+    with f2:
+        f_loai_ct = st.selectbox("Loại Chứng từ", options=loai_options, index=0)
+    with f3:
+        f_ngay_ct = st.text_input("Ngày CT", placeholder="Ví dụ: 01/01/2026")
+    with f4:
+        f_cuon = st.selectbox("Tên Cuốn chứng từ", options=cuon_options, index=0)
+
+    o1, o2, _ = st.columns([1.2, 1.2, 2.6])
+    with o1:
         only_cab = st.checkbox("Chỉ hiện Tủ chứa kết quả", value=True)
-    with c_o2:
-        st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
+    with o2:
         show_all = st.checkbox("Hiện toàn bộ sơ đồ", value=False)
 
-    if q_val.strip():
-        hit_df = search_in_memory(cur_df, q_val)
+    hit_df = filter_by_columns(cur_df, f_so_ct, f_loai_ct, f_ngay_ct, f_cuon)
+    has_filter = bool((f_so_ct or "").strip() or f_loai_ct != "Tất cả" or (f_ngay_ct or "").strip() or f_cuon != "Tất cả")
+
+    if has_filter:
         if hit_df.empty:
-            st.warning(f"Không tìm thấy chứng từ nào khớp với **'{q_val.strip()}'**.")
+            st.warning("Không tìm thấy chứng từ nào khớp với điều kiện lọc hiện tại.")
             if show_all:
                 render_visual_map(cur_df)
         else:
             st.success(f"Tìm thấy **{len(hit_df):,}** dòng thuộc **{hit_df['Số CT'].nunique():,}** Số CT.")
 
+            pos_src = hit_df.copy()
+            pos_src["_cuon_label"] = pos_src["Tên Cuốn chứng từ"].apply(
+                lambda x: x if str(x).strip() else "(Chưa đặt tên cuốn)"
+            )
             pos_grp = (
-                hit_df.groupby(["Tên Cuốn chứng từ", "Tủ", "Ngăn"], as_index=False)
+                pos_src.groupby(["_cuon_label", "Tủ", "Ngăn"], as_index=False)
                 .agg(so_ct_n=("Số CT", "nunique"), dong_n=("Số CT", "count"))
             )
             pos_options = [
-                f"{r['Tên Cuốn chứng từ']}  ➔  {r['Tủ']} / {r['Ngăn']} ({int(r['so_ct_n'])} Số CT)"
+                f"{r['_cuon_label']}  ➔  {r['Tủ']} / {r['Ngăn']} ({int(r['so_ct_n'])} Số CT)"
                 for _, r in pos_grp.iterrows()
             ]
             chosen_pos = st.selectbox("🎯 Chọn vị trí để làm nổi bật trên sơ đồ:", pos_options)
-            chosen_idx = pos_options.index(chosen_pos)
-            p_row = pos_grp.iloc[chosen_idx]
+            p_row = pos_grp.iloc[pos_options.index(chosen_pos)]
 
             m1, m2, m3 = st.columns(3)
             m1.metric("Tủ lưu trữ", p_row["Tủ"])
             m2.metric("Ngăn lưu trữ", p_row["Ngăn"])
-            m3.metric("Cuốn chứng từ", p_row["Tên Cuốn chứng từ"])
+            m3.metric("Cuốn chứng từ", p_row["_cuon_label"])
 
             st.subheader("🗺️ Mô phỏng trực quan vị trí lưu trữ")
             render_visual_map(
                 cur_df,
                 active_cab=p_row["Tủ"],
                 active_drw=p_row["Ngăn"],
-                active_binder=p_row["Tên Cuốn chứng từ"],
+                active_binder=p_row["_cuon_label"],
                 only_active_cab=only_cab,
             )
 
             st.subheader("📋 Danh sách chứng từ tìm được")
             st.dataframe(hit_df[STANDARD_COLS], use_container_width=True, hide_index=True)
     else:
-        st.info("Nhập **Số CT**, **Loại Chứng từ**, hoặc **Ngày CT** để xác định Cuốn, Tủ và Ngăn.")
+        st.info("Nhập **Số CT**, **Ngày CT**, hoặc chọn **Loại Chứng từ** / **Tên Cuốn chứng từ** ở các ô trên để lọc.")
         if show_all:
             render_visual_map(cur_df)
 
@@ -429,7 +473,7 @@ with tab_edit:
             new_bp = st.text_input("Bộ phận", placeholder="Ví dụ: ND")
             new_cuon_sel = st.selectbox("Chọn Cuốn có sẵn (hoặc nhập mới bên cạnh)", [""] + existing_binders)
         with a4:
-            new_cuon_txt = st.text_input("Tên Cuốn chứng từ mới (nếu có)")
+            new_cuon_txt = st.text_input("Tên Cuốn chứng từ mới (để trống nếu chưa đặt)")
             c_t, c_n = st.columns(2)
             with c_t:
                 new_tu = st.text_input("Tủ (*)", value=existing_cabs[0] if existing_cabs else "Tủ 01")
@@ -440,7 +484,7 @@ with tab_edit:
             if not new_so_ct.strip() or not new_loai.strip():
                 st.error("Cần nhập **Số CT** và **Loại Chứng từ**.")
             else:
-                final_cuon = new_cuon_txt.strip() or new_cuon_sel.strip() or f"Cuốn {new_loai.strip()}"
+                final_cuon = new_cuon_txt.strip() or new_cuon_sel.strip()
                 iso_d = new_ngay.strftime("%Y-%m-%d")
                 add_row = pd.DataFrame(
                     [
@@ -458,7 +502,7 @@ with tab_edit:
                     ]
                 )
                 st.session_state.voucher_df = pd.concat([st.session_state.voucher_df, add_row], ignore_index=True)
-                st.success(f"Đã thêm chứng từ **{new_so_ct.strip()}** vào **{new_tu.strip()} - {new_ngan.strip()}**.")
+                st.success(f"Đã thêm chứng từ **{new_so_ct.strip()}**.")
                 st.rerun()
 
     st.divider()
@@ -479,59 +523,111 @@ with tab_edit:
                 lambda r: fmt_vn_date(r["_iso_date"]) if r["_iso_date"] else str(r["Ngày CT"] or "").strip(),
                 axis=1,
             )
+            updated["Tên Cuốn chứng từ"] = updated["Tên Cuốn chứng từ"].fillna("").astype(str).str.strip()
+            updated["Tủ"] = updated["Tủ"].fillna("").astype(str).str.strip().replace("", "Chưa phân tủ")
+            updated["Ngăn"] = updated["Ngăn"].fillna("").astype(str).str.strip().replace("", "Chưa phân ngăn")
             st.session_state.voucher_df = updated[STANDARD_COLS + ["_iso_date"]].reset_index(drop=True)
             st.success("Đã cập nhật bảng dữ liệu! Nhớ bấm **Tải file về lưu PC** khi hoàn tất.")
             st.rerun()
 
 # ------------------------------------------
-# TAB 3: ĐÓNG CUỐN & GÁN TỦ – NGĂN HÀNG LOẠT
+# TAB 3: 2 NÚT RIÊNG — TỰ ĐỘNG ĐẶT TÊN CUỐN & GÁN TỦ – NGĂN
 # ------------------------------------------
 with tab_binders:
     if cur_df.empty:
-        st.info("Upload file dữ liệu để đóng cuốn và phân bổ Tủ – Ngăn.")
+        st.info("Upload file dữ liệu để đặt tên cuốn và gán Tủ – Ngăn.")
     else:
-        st.subheader("Tự động đóng cuốn theo Loại Chứng từ & kỳ phát sinh")
-        b_col1, b_col2, b_col3 = st.columns(3)
-        with b_col1:
-            mode = st.selectbox(
-                "Kiểu chia cuốn:",
-                ["1 cuốn / Loại CT", "Theo tháng (MM/YYYY)", "Theo ngày (DD/MM/YYYY)"],
+        blank_mask = cur_df["Tên Cuốn chứng từ"].fillna("").astype(str).str.strip() == ""
+        blank_count = int(blank_mask.sum())
+
+        # --- KHỐI 1: NÚT TỰ ĐỘNG ĐẶT TÊN CUỐN (CHỈ CHO DÒNG ĐANG TRỐNG) ---
+        st.subheader("1. Tự động đặt tên cuốn (chỉ áp dụng cho dòng còn trống 'Tên Cuốn chứng từ')")
+        st.caption(f"Hiện có **{blank_count:,}** dòng đang để trống cột **Tên Cuốn chứng từ**.")
+
+        n_col1, n_col2 = st.columns([2, 1.5])
+        with n_col1:
+            name_mode = st.selectbox(
+                "Kiểu đặt tên theo kỳ phát sinh:",
+                ["1 cuốn / Loại CT (từ ngày - đến ngày)", "Theo tháng (MM/YYYY)", "Theo ngày (DD/MM/YYYY)"],
             )
-        with b_col2:
-            batch_tu = st.text_input("Gán Tủ cho các cuốn mới tạo:", value=existing_cabs[0] if existing_cabs else "Tủ 01")
-        with b_col3:
-            batch_ngan = st.text_input("Gán Ngăn cho các cuốn mới tạo:", value=existing_drws[0] if existing_drws else "Ngăn 1")
+        with n_col2:
+            st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
+            if st.button("🏷️ Tự động đặt tên cuốn (chỉ dòng trống)", type="primary", disabled=(blank_count == 0)):
+                df_b = st.session_state.voucher_df.copy()
+                iso_s = df_b["_iso_date"].fillna("")
 
-        if st.button("📦 Tự động đặt tên Cuốn & gán Tủ – Ngăn", type="primary"):
-            df_b = st.session_state.voucher_df.copy()
-            iso_s = df_b["_iso_date"].fillna("")
+                if name_mode == "Theo tháng (MM/YYYY)":
+                    ky = iso_s.apply(lambda x: f"{x[5:7]}/{x[0:4]}" if len(x) >= 7 else "Không rõ kỳ")
+                elif name_mode == "Theo ngày (DD/MM/YYYY)":
+                    ky = iso_s.apply(lambda x: fmt_vn_date(x) if len(x) >= 10 else "Không rõ ngày")
+                else:
+                    min_map = df_b.groupby("Loại Chứng từ")["_iso_date"].min().to_dict()
+                    max_map = df_b.groupby("Loại Chứng từ")["_iso_date"].max().to_dict()
+                    ky = df_b["Loại Chứng từ"].apply(
+                        lambda t: f"{fmt_vn_date(min_map.get(t))} - {fmt_vn_date(max_map.get(t))}"
+                    )
 
-            if mode == "Theo tháng (MM/YYYY)":
-                ky = iso_s.apply(lambda x: f"{x[5:7]}/{x[0:4]}" if len(x) >= 7 else "Không rõ kỳ")
-            elif mode == "Theo ngày (DD/MM/YYYY)":
-                ky = iso_s.apply(lambda x: fmt_vn_date(x) if len(x) >= 10 else "Không rõ ngày")
-            else:
-                # Lấy khoảng min..max theo từng Loại Chứng từ
-                min_map = df_b.groupby("Loại Chứng từ")["_iso_date"].min().to_dict()
-                max_map = df_b.groupby("Loại Chứng từ")["_iso_date"].max().to_dict()
-                ky = df_b["Loại Chứng từ"].apply(
-                    lambda t: f"{fmt_vn_date(min_map.get(t))} - {fmt_vn_date(max_map.get(t))}"
+                generated_names = "Cuốn " + df_b["Loại Chứng từ"].astype(str).str.strip() + " (" + ky + ")"
+                target_blank = df_b["Tên Cuốn chứng từ"].fillna("").astype(str).str.strip() == ""
+                df_b.loc[target_blank, "Tên Cuốn chứng từ"] = generated_names[target_blank]
+
+                st.session_state.voucher_df = df_b
+                st.success(f"Đã tự động đặt tên cuốn cho **{int(target_blank.sum()):,}** dòng còn trống!")
+                st.rerun()
+
+        st.divider()
+
+        # --- KHỐI 2: GÁN TỦ – NGĂN CHO CUỐN ĐƯỢC CHỌN TỪ DROPLIST ---
+        st.subheader("2. Gán Tủ – Ngăn cho cuốn chứng từ")
+        all_cuon_list = sorted([x for x in cur_df["Tên Cuốn chứng từ"].fillna("").astype(str).str.strip().unique() if x])
+        all_tu_list = sorted([x for x in cur_df["Tủ"].fillna("").astype(str).str.strip().unique() if x and x != "Chưa phân tủ"])
+        all_ngan_list = sorted([x for x in cur_df["Ngăn"].fillna("").astype(str).str.strip().unique() if x and x != "Chưa phân ngăn"])
+
+        if not all_cuon_list:
+            st.info("Chưa có cuốn nào được đặt tên. Hãy dùng nút **Tự động đặt tên cuốn** ở trên hoặc nhập tên cuốn ở tab **Thêm / Sửa / Xóa chứng từ**.")
+        else:
+            g1, g2, g3 = st.columns(3)
+            with g1:
+                sel_cuon = st.selectbox("Chọn Tên cuốn chứng từ:", options=all_cuon_list)
+            with g2:
+                tu_choices = all_tu_list + ["+ Nhập tên Tủ mới..."]
+                sel_tu_drop = st.selectbox("Chọn Tủ:", options=tu_choices)
+                final_tu = (
+                    st.text_input("Nhập tên Tủ mới:", placeholder="Ví dụ: Tủ 02")
+                    if sel_tu_drop == "+ Nhập tên Tủ mới..."
+                    else sel_tu_drop
+                )
+            with g3:
+                ngan_choices = all_ngan_list + ["+ Nhập tên Ngăn mới..."]
+                sel_ngan_drop = st.selectbox("Chọn Ngăn:", options=ngan_choices)
+                final_ngan = (
+                    st.text_input("Nhập tên Ngăn mới:", placeholder="Ví dụ: Ngăn 2")
+                    if sel_ngan_drop == "+ Nhập tên Ngăn mới..."
+                    else sel_ngan_drop
                 )
 
-            df_b["Tên Cuốn chứng từ"] = "Cuốn " + df_b["Loại Chứng từ"] + " (" + ky + ")"
-            if batch_tu.strip():
-                df_b["Tủ"] = batch_tu.strip()
-            if batch_ngan.strip():
-                df_b["Ngăn"] = batch_ngan.strip()
-
-            st.session_state.voucher_df = df_b
-            st.success("Đã cập nhật tên Cuốn và vị trí Tủ – Ngăn!")
-            st.rerun()
+            if st.button("✅ Xác nhận gán Tủ – Ngăn", type="primary"):
+                tu_clean = (final_tu or "").strip()
+                ngan_clean = (final_ngan or "").strip()
+                if not tu_clean or not ngan_clean:
+                    st.error("Vui lòng chọn hoặc nhập đầy đủ **Tủ** và **Ngăn**.")
+                else:
+                    df_u = st.session_state.voucher_df.copy()
+                    m_cuon = df_u["Tên Cuốn chứng từ"].fillna("").astype(str).str.strip() == sel_cuon
+                    df_u.loc[m_cuon, "Tủ"] = tu_clean
+                    df_u.loc[m_cuon, "Ngăn"] = ngan_clean
+                    st.session_state.voucher_df = df_u
+                    st.success(f"Đã xác nhận gán **{sel_cuon}** vào **{tu_clean} - {ngan_clean}** ({int(m_cuon.sum()):,} dòng).")
+                    st.rerun()
 
         st.divider()
         st.subheader("Tổng hợp các Cuốn đang có trong dữ liệu")
+        sum_src = cur_df.copy()
+        sum_src["_cuon_hien_thi"] = sum_src["Tên Cuốn chứng từ"].apply(
+            lambda x: x if str(x).strip() else "(Chưa đặt tên cuốn)"
+        )
         sum_b = (
-            cur_df.groupby(["Tên Cuốn chứng từ", "Loại Chứng từ", "Tủ", "Ngăn"], as_index=False)
+            sum_src.groupby(["_cuon_hien_thi", "Loại Chứng từ", "Tủ", "Ngăn"], as_index=False)
             .agg(
                 tu_ngay=("_iso_date", "min"),
                 den_ngay=("_iso_date", "max"),
@@ -542,8 +638,12 @@ with tab_binders:
         sum_b["Từ ngày"] = sum_b["tu_ngay"].apply(fmt_vn_date)
         sum_b["Đến ngày"] = sum_b["den_ngay"].apply(fmt_vn_date)
         st.dataframe(
-            sum_b[["Tên Cuốn chứng từ", "Loại Chứng từ", "Từ ngày", "Đến ngày", "Tủ", "Ngăn", "so_ct_n", "dong_n"]].rename(
-                columns={"so_ct_n": "Số lượng Số CT", "dong_n": "Số dòng"}
+            sum_b[["_cuon_hien_thi", "Loại Chứng từ", "Từ ngày", "Đến ngày", "Tủ", "Ngăn", "so_ct_n", "dong_n"]].rename(
+                columns={
+                    "_cuon_hien_thi": "Tên Cuốn chứng từ",
+                    "so_ct_n": "Số lượng Số CT",
+                    "dong_n": "Số dòng",
+                }
             ),
             use_container_width=True,
             hide_index=True,
