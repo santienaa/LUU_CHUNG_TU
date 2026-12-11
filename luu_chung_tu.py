@@ -1,5 +1,6 @@
 import io
 import sqlite3
+import textwrap
 from datetime import date, datetime
 import pandas as pd
 import streamlit as st
@@ -287,7 +288,7 @@ def render_visual_location_map(
         return
 
     st.markdown(
-        """
+        textwrap.dedent("""
         <style>
         .cab-box {
             border: 2px solid #cbd5e1;
@@ -361,7 +362,7 @@ def render_visual_location_map(
             margin-left: 6px;
         }
         </style>
-        """,
+        """),
         unsafe_allow_html=True,
     )
 
@@ -403,26 +404,33 @@ def render_visual_location_map(
                     )
                 binders_html = f'<div style="margin-top:6px;">{"".join(pills)}</div>'
 
-            desc_txt = f" — <span style='color:#64748b;font-size:0.82rem;'>{drw['drawer_desc']}</span>" if drw["drawer_desc"] else ""
-            drawers_html.append(
-                f"""
-                <div class="{drw_cls}">
-                    <div style="font-weight:700;color:#1e293b;">🗄️ {drw['drawer_name']}{hit_badge}{desc_txt}</div>
-                    {binders_html}
-                </div>
-                """
+            desc_txt = (
+                f" — <span style='color:#64748b;font-size:0.82rem;'>{drw['drawer_desc']}</span>"
+                if drw["drawer_desc"]
+                else ""
             )
+            drawer_block = (
+                f'<div class="{drw_cls}">'
+                f'<div style="font-weight:700;color:#1e293b;">🗄️ {drw["drawer_name"]}{hit_badge}{desc_txt}</div>'
+                f"{binders_html}"
+                f"</div>"
+            )
+            drawers_html.append(drawer_block)
 
-        cab_desc_html = f'<div class="cab-sub">{cab["cabinet_desc"]}</div>' if cab["cabinet_desc"] else '<div class="cab-sub">Tủ lưu trữ hồ sơ</div>'
-        html = f"""
-        <div class="{box_cls}">
-            <div class="cab-title">🚪 {cab['cabinet_name']}</div>
-            {cab_desc_html}
-            {"".join(drawers_html)}
-        </div>
-        """
+        cab_desc_html = (
+            f'<div class="cab-sub">{cab["cabinet_desc"]}</div>'
+            if cab["cabinet_desc"]
+            else '<div class="cab-sub">Tủ lưu trữ hồ sơ</div>'
+        )
+        cab_html = (
+            f'<div class="{box_cls}">'
+            f'<div class="cab-title">🚪 {cab["cabinet_name"]}</div>'
+            f"{cab_desc_html}"
+            f'{"".join(drawers_html)}'
+            f"</div>"
+        )
         with cols[idx % len(cols)]:
-            st.markdown(html, unsafe_allow_html=True)
+            st.markdown(cab_html, unsafe_allow_html=True)
 
 
 def build_period_groups(df_valid: pd.DataFrame, period_mode: str):
@@ -868,7 +876,6 @@ with tab_setup:
         b_labels = list(b_map.keys())
         d_map = dict(zip(drw_df["location_label"], drw_df["drawer_id"])) if not drw_df.empty else {}
 
-        # 1. Chuyển vị trí Tủ / Ngăn
         st.markdown("#### 1. Chuyển vị trí Cuốn chứng từ sang Tủ / Ngăn khác")
         if d_map:
             m_col1, m_col2, m_col3 = st.columns([2, 2, 1])
@@ -886,7 +893,6 @@ with tab_setup:
                     st.success("Đã cập nhật vị trí cuốn!")
                     st.rerun()
 
-        # 2. Gộp nhiều cuốn thành 1 cuốn
         st.markdown("#### 2. Gộp nhiều cuốn thành 1 cuốn")
         if len(b_labels) >= 2 and d_map:
             g_col1, g_col2 = st.columns([2, 1])
@@ -911,7 +917,6 @@ with tab_setup:
                     except Exception as e:
                         st.error(str(e))
 
-        # 3. Xóa cuốn
         st.markdown("#### 3. Xóa cuốn chứng từ")
         del_col1, del_col2, del_col3 = st.columns([2.5, 1.5, 1])
         with del_col1:
