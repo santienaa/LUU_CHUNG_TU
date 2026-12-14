@@ -39,7 +39,7 @@ def get_db_conn():
 def sync_vouchers_to_duckdb(df: pd.DataFrame):
     """Đồng bộ DataFrame hiện tại vào bảng 'vouchers' trong DuckDB."""
     con = get_db_conn()
-    if df.empty:
+    if df is None or df.empty:
         empty_df = pd.DataFrame(columns=STANDARD_COLS + ["_iso_date"])
         empty_df["STT"] = pd.Series(dtype="float64")
         for c in STANDARD_COLS + ["_iso_date"]:
@@ -198,8 +198,32 @@ def _norm_key(s: str) -> str:
     return " ".join((s or "").strip().lower().split())
 
 
+def split_drawer_name(drawer_label: str) -> tuple[str, str]:
+    """Tách phần tên ngăn phía trước và phần tọa độ (C...-D...) cố định."""
+    s = str(drawer_label or "").strip()
+    m = COORD_PATTERN.search(s)
+    if m:
+        prefix = s[: m.start()].strip()
+        coord_tag = f"(C{int(m.group(1))}-D{int(m.group(2))})"
+        return prefix, coord_tag
+    return s, ""
+
+
+def build_drawer_name(new_prefix: str, coord_tag: str) -> str:
+    """Ghép phần tên ngăn mới với phần tọa độ cố định (nếu có)."""
+    clean_pre = " ".join((new_prefix or "").strip().split())
+    if not clean_pre:
+        return ""
+    clean_pre = COORD_PATTERN.sub("", clean_pre).strip()
+    if not clean_pre:
+        return ""
+    if coord_tag:
+        return f"{clean_pre} {coord_tag}"
+    return clean_pre
+
+
 def extract_cd_coords(drawer_label: str) -> tuple[int | None, int | None]:
-    """Đọc tọa độ (C<cột>-D<dòng>) nếu có trong tên ngăn, ví dụ 'Ngăn 10 (C2-D4)' -> (2, 4)."""
+    """Đọc tọa độ (C<cột>-D<dòng>) từ tên ngăn, ví dụ 'Ngăn 10 (C2-D4)' -> (2, 4)."""
     m = COORD_PATTERN.search(str(drawer_label or ""))
     if m:
         c_val = int(m.group(1))
@@ -273,17 +297,24 @@ def create_cabinet_with_drawers(tu_name: str, num_drawers: int, num_cols: int = 
     return True, f"Đã tạo Tủ '{clean_tu}' với {n_drw} ngăn (bố trí {n_col} cột)."
 
 
-def add_single_drawer(tu_name: str, ngan_name: str) -> tuple[bool, str]:
+def add_single_drawer(tu_name: str, ngan_name: str, col_idx: int = 1, row_idx: int = 1) -> tuple[bool, str]:
     tu_clean = (tu_name or "").strip()
-    ngan_clean = " ".join((ngan_name or "").strip().split())
     if not tu_clean or tu_clean not in st.session_state.temp_cabinet_map:
         return False, "Vui lòng chọn Tủ hợp lệ trước khi thêm Ngăn."
-    if not ngan_clean or ngan_clean == "Chưa phân ngăn":
+
+    raw_ngan = " ".join((ngan_name or "").strip().split())
+    if not raw_ngan or raw_ngan == "Chưa phân ngăn":
         return False, "Tên Ngăn không hợp lệ."
+
+    c_parsed, r_parsed = extract_cd_coords(raw_ngan)
+    c_final = c_parsed if c_parsed is not None else max(1, int(col_idx))
+    r_final = r_parsed if r_parsed is not None else max(1, int(row_idx))
+    coord_tag = f"(C{c_final}-D{r_final})"
+    ngan_clean = build_drawer_name(raw_ngan, coord_tag)
 
     ngan_list = st.session_state.temp_cabinet_map[tu_clean]
     if any(_norm_key(x) == _norm_key(ngan_clean) for x in ngan_list):
-        return False, f"Ngăn '{ngan_clean}' đã tồn tại trong '{tu_clean}' (các ngăn cùng 1 tủ không được trùng nhau)."
+        return False, f"Ngăn '{ngan_clean}' đã tồn tại trong '{tu_clean}'."
 
     ngan_list.append(ngan_clean)
     return True, f"Đã thêm Ngăn '{ngan_clean}' vào '{tu_clean}'."
@@ -328,17 +359,21 @@ def delete_cabinet(tu_name: str) -> tuple[bool, str]:
     return True, f"Đã xóa Tủ '{tu_clean}' và chuyển các chứng từ liên quan về 'Chưa phân tủ / Chưa phân ngăn'."
 
 
-def rename_drawer(tu_name: str, old_ngan: str, new_ngan: str) -> tuple[bool, str]:
+def rename_drawer_prefix(tu_name: str, old_ngan: str, new_prefix: str) -> tuple[bool, str]:
+    """Chỉ sửa phần tên ngăn phía trước, giữ nguyên phần tọa độ (C...-D...) cố định."""
     tu_clean = (tu_name or "").strip()
     old_clean = (old_ngan or "").strip()
-    new_clean = " ".join((new_ngan or "").strip().split())
     if not tu_clean or tu_clean not in st.session_state.temp_cabinet_map:
         return False, "Tủ không tồn tại."
     ngan_list = st.session_state.temp_cabinet_map[tu_clean]
     if old_clean not in ngan_list:
         return False, "Ngăn cần đổi tên không tồn tại trong Tủ này."
+
+    _, coord_tag = split_drawer_name(old_clean)
+    new_clean = build_drawer_name(new_prefix, coord_tag)
     if not new_clean or new_clean == "Chưa phân ngăn":
-        return False, "Tên Ngăn mới không hợp lệ."
+        return False, "Tên Ngăn phía trước không được để trống."
+
     for item in ngan_list:
         if item != old_clean and _norm_key(item) == _norm_key(new_clean):
             return False, f"Ngăn '{new_clean}' đã tồn tại trong '{tu_clean}'."
@@ -353,7 +388,7 @@ def rename_drawer(tu_name: str, old_ngan: str, new_ngan: str) -> tuple[bool, str
         )
         df.loc[mask, "Ngăn"] = new_clean
         _apply_df_update(df)
-    return True, f"Đã đổi tên Ngăn '{old_clean}' ➔ '{new_clean}'."
+    return True, f"Đã đổi tên Ngăn '{old_clean}' ➔ '{new_clean}' (giữ nguyên tọa độ {coord_tag or 'mặc định'})."
 
 
 def delete_drawer(tu_name: str, ngan_name: str) -> tuple[bool, str]:
@@ -608,7 +643,6 @@ def render_visual_map(
         if only_active_drw and not ordered_drws:
             continue
 
-        # Đọc tọa độ C và D từ tên ngăn (nếu có C<col>-D<row>), đặt đúng cột C và dòng D
         parsed_coords = [extract_cd_coords(d) for d in ordered_drws]
         explicit_cols = [c for c, _ in parsed_coords if c is not None]
         explicit_rows = [r for _, r in parsed_coords if r is not None]
@@ -623,7 +657,6 @@ def render_visual_map(
             if c_val is not None and r_val is not None:
                 occupied.add((c_val, r_val))
 
-        # Cấp ô trống cho các ngăn chưa ghi rõ (C..-D..) theo cột trước, dòng sau
         free_slots: list[tuple[int, int]] = []
         for c_i in range(1, max_c + 1):
             for r_i in range(1, max_r + 1):
@@ -1005,10 +1038,10 @@ with tab_binders:
 
         st.divider()
 
-        # --- PHẦN 2: TẠO, ĐỔI TÊN, XÓA TỦ & NGĂN (KIỂU BẢNG CỘT/DÒNG) ---
-        st.subheader("2. Tạo, Đổi tên & Xóa Tủ – Ngăn (bố trí theo cột trước, dòng sau)")
+        # --- PHẦN 2: TẠO, ĐỔI TÊN, XÓA TỦ & NGĂN (GIỮ CỐ ĐỊNH TỌA ĐỘ C - D) ---
+        st.subheader("2. Tạo, Đổi tên & Xóa Tủ – Ngăn (giữ nguyên tọa độ C – D)")
         st.caption(
-            "Ví dụ Tủ 4 ngăn (2 cột): Ngăn 1 (C1-D1) ở Cột 1 Dòng 1, Ngăn 2 (C1-D2) ở Cột 1 Dòng 2, Ngăn 3 (C2-D1) ở Cột 2 Dòng 1, Ngăn 4 (C2-D2) ở Cột 2 Dòng 2."
+            "Phần (C...-D...) xác định vị trí cột và dòng của ngăn trong tủ nên được giữ cố định; khi đổi tên ngăn chỉ sửa phần tên phía trước."
         )
 
         st.markdown(
@@ -1105,20 +1138,28 @@ with tab_binders:
                         st.error(msg)
 
         with mgmt_right:
-            st.markdown(f"**🗄️ Quản lý Ngăn thuộc '{selected_cab}' (Thêm / Đổi tên / Xóa Ngăn)**")
+            st.markdown(f"**🗄️ Quản lý Ngăn thuộc '{selected_cab}' (Thêm / Đổi tên phần trước / Xóa Ngăn)**")
             drws_of_cab = get_temp_drawers(selected_cab) if temp_cabs else []
 
-            add_d_in, add_d_btn = st.columns([2.2, 1.0])
+            add_d_in, add_c_in, add_r_in, add_d_btn = st.columns([1.8, 0.7, 0.7, 1.0])
             with add_d_in:
                 add_drw_name = st.text_input(
-                    "Thêm Ngăn lẻ (có thể ghi tọa độ như Ngăn 5 (C3-D1)):",
-                    placeholder="Ví dụ: Ngăn 5 (C3-D1)",
+                    "Tên ngăn mới:",
+                    placeholder="Ví dụ: Ngăn 5",
                     key="input_add_single_drw",
+                )
+            with add_c_in:
+                add_col_num = int(
+                    st.number_input("Cột (C):", min_value=1, max_value=8, value=1, step=1, key="input_add_drw_col")
+                )
+            with add_r_in:
+                add_row_num = int(
+                    st.number_input("Dòng (D):", min_value=1, max_value=20, value=1, step=1, key="input_add_drw_row")
                 )
             with add_d_btn:
                 st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
                 if st.button("➕ Thêm Ngăn", disabled=(not temp_cabs), key="btn_add_single_drw", use_container_width=True):
-                    ok, msg = add_single_drawer(selected_cab, add_drw_name)
+                    ok, msg = add_single_drawer(selected_cab, add_drw_name, add_col_num, add_row_num)
                     if ok:
                         st.success(msg)
                         st.rerun()
@@ -1130,17 +1171,26 @@ with tab_binders:
                 options=drws_of_cab if drws_of_cab else ["(Tủ này chưa có Ngăn nào)"],
                 key=f"mgmt_pick_drw_{selected_cab}",
             )
-            rn_d_in, rn_d_btn, dl_d_btn = st.columns([2.0, 1.0, 0.9])
-            with rn_d_in:
-                rename_drw_val = st.text_input(
-                    "Tên Ngăn mới:",
-                    value=selected_drw if drws_of_cab else "",
-                    key=f"rename_drw_input_{selected_cab}_{selected_drw}",
+            cur_prefix, cur_coord_tag = split_drawer_name(selected_drw if drws_of_cab else "")
+
+            rn_pre_col, rn_tag_col, rn_d_btn, dl_d_btn = st.columns([1.5, 0.85, 0.95, 0.85])
+            with rn_pre_col:
+                rename_prefix_val = st.text_input(
+                    "Tên ngăn (chỉ sửa phần này):",
+                    value=cur_prefix,
+                    key=f"rename_drw_prefix_{selected_cab}_{selected_drw}",
+                )
+            with rn_tag_col:
+                st.text_input(
+                    "Tọa độ (khóa):",
+                    value=cur_coord_tag or "(Mặc định)",
+                    disabled=True,
+                    key=f"locked_drw_coord_{selected_cab}_{selected_drw}",
                 )
             with rn_d_btn:
                 st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
-                if st.button("Đổi tên Ngăn", disabled=(not drws_of_cab), key="btn_rename_drw", use_container_width=True):
-                    ok, msg = rename_drawer(selected_cab, selected_drw, rename_drw_val)
+                if st.button("Đổi tên", disabled=(not drws_of_cab), key="btn_rename_drw", use_container_width=True):
+                    ok, msg = rename_drawer_prefix(selected_cab, selected_drw, rename_prefix_val)
                     if ok:
                         st.success(msg)
                         st.rerun()
@@ -1148,7 +1198,7 @@ with tab_binders:
                         st.error(msg)
             with dl_d_btn:
                 st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
-                if st.button("🗑️ Xóa Ngăn", disabled=(not drws_of_cab), key="btn_del_drw", use_container_width=True):
+                if st.button("🗑️ Xóa", disabled=(not drws_of_cab), key="btn_del_drw", use_container_width=True):
                     ok, msg = delete_drawer(selected_cab, selected_drw)
                     if ok:
                         st.success(msg)
