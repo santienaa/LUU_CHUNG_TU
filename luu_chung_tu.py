@@ -1,4 +1,5 @@
 import io
+import math
 import textwrap
 from datetime import date, datetime
 import duckdb
@@ -579,9 +580,8 @@ else:
         f"Nguồn: `{st.session_state.source_filename or 'Chưa lưu file'}`"
     )
 
-tab_search, tab_edit, tab_binders = st.tabs([
+tab_search, tab_binders = st.tabs([
     "🔍 Tra cứu & Mô phỏng vị trí",
-    "✏️ Thêm / Sửa / Xóa chứng từ",
     "📘 Đặt tên cuốn, Tạo Tủ – Ngăn & Gán vị trí",
 ])
 
@@ -682,121 +682,45 @@ with tab_search:
             )
 
             st.subheader("📋 Danh sách chứng từ tìm được")
-            max_preview_rows = 2000
-            if len(hit_df) > max_preview_rows:
-                st.caption(f"Hiển thị {max_preview_rows:,} / {len(hit_df):,} dòng đầu tiên để đảm bảo tốc độ mượt. Tải file Excel (.xlsx) để lấy toàn bộ.")
-                st.dataframe(hit_df[STANDARD_COLS].head(max_preview_rows), use_container_width=True, hide_index=True)
-            else:
-                st.dataframe(hit_df[STANDARD_COLS], use_container_width=True, hide_index=True)
+            pg1, pg2, pg3 = st.columns([1.2, 1.0, 2.8])
+            with pg1:
+                rows_per_page = int(
+                    st.number_input(
+                        "Số dòng hiển thị mỗi trang:",
+                        min_value=1,
+                        max_value=max(1, n_rows_hit),
+                        value=min(100, n_rows_hit),
+                        step=50,
+                        key="search_rows_per_page",
+                    )
+                )
+            total_pages = max(1, math.ceil(n_rows_hit / rows_per_page))
+            with pg2:
+                page_num = int(
+                    st.selectbox(
+                        "Chọn trang:",
+                        options=list(range(1, total_pages + 1)),
+                        index=0,
+                        key=f"search_page_num_{rows_per_page}_{n_rows_hit}",
+                    )
+                )
+            start_idx = (page_num - 1) * rows_per_page
+            end_idx = min(start_idx + rows_per_page, n_rows_hit)
+            with pg3:
+                st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
+                st.caption(
+                    f"Trang **{page_num}/{total_pages}** — Hiển thị dòng **{start_idx + 1:,} – {end_idx:,}** / **{n_rows_hit:,}** dòng."
+                )
+
+            shown_df = hit_df[STANDARD_COLS].iloc[start_idx:end_idx]
+            st.dataframe(shown_df, use_container_width=True, hide_index=True)
     else:
         st.info("Nhập **Số CT**, khoảng **Từ ngày / Đến ngày**, hoặc chọn **Loại Chứng từ** / **Tên Cuốn chứng từ** ở các ô trên để lọc.")
         if show_all:
             render_visual_map()
 
 # ------------------------------------------
-# TAB 2: THÊM / SỬA / XÓA CHỨNG TỪ
-# ------------------------------------------
-with tab_edit:
-    st.subheader("Thêm chứng từ mới")
-    existing_cabs = get_temp_cabinets()
-    existing_binders = (
-        query_sql(
-            'SELECT DISTINCT TRIM("Tên Cuốn chứng từ") AS v FROM vouchers WHERE TRIM(COALESCE("Tên Cuốn chứng từ", \'\')) <> \'\' ORDER BY 1'
-        )["v"].tolist()
-        if not cur_df.empty
-        else []
-    )
-
-    with st.form("form_add_voucher", clear_on_submit=True):
-        a1, a2, a3, a4 = st.columns(4)
-        with a1:
-            new_so_ct = st.text_input("Số CT (*)")
-            new_stt = st.number_input("STT", min_value=0, step=1, value=0)
-        with a2:
-            new_ngay = st.date_input("Ngày CT (*)", value=date.today())
-            new_loai = st.text_input("Loại Chứng từ (*)", placeholder="Ví dụ: BÁO CÓ NGÂN HÀNG")
-        with a3:
-            new_bp = st.text_input("Bộ phận", placeholder="Ví dụ: ND")
-            new_cuon_sel = st.selectbox("Chọn Cuốn có sẵn (hoặc nhập mới bên cạnh)", [""] + existing_binders)
-        with a4:
-            new_cuon_txt = st.text_input("Tên Cuốn chứng từ mới (để trống nếu chưa đặt)")
-            c_t, c_n = st.columns(2)
-            with c_t:
-                new_tu = st.text_input("Tủ (*)", value=existing_cabs[0] if existing_cabs else "Tủ 01")
-            with c_n:
-                new_ngan = st.text_input("Ngăn (*)", value="Ngăn 1")
-
-        if st.form_submit_button("➕ Thêm vào danh sách", type="primary"):
-            if not new_so_ct.strip() or not new_loai.strip():
-                st.error("Cần nhập **Số CT** và **Loại Chứng từ**.")
-            else:
-                final_cuon = new_cuon_txt.strip() or new_cuon_sel.strip()
-                iso_d = new_ngay.strftime("%Y-%m-%d")
-                tu_val = new_tu.strip() or "Chưa phân tủ"
-                ngan_val = new_ngan.strip() or "Chưa phân ngăn"
-                add_row = pd.DataFrame(
-                    [
-                        {
-                            "STT": int(new_stt) if new_stt > 0 else None,
-                            "Số CT": new_so_ct.strip(),
-                            "Ngày CT": fmt_vn_date(iso_d),
-                            "Loại Chứng từ": new_loai.strip(),
-                            "Bộ phận": new_bp.strip(),
-                            "Tên Cuốn chứng từ": final_cuon,
-                            "Tủ": tu_val,
-                            "Ngăn": ngan_val,
-                            "_iso_date": iso_d,
-                        }
-                    ]
-                )
-                merged_df = pd.concat([st.session_state.voucher_df, add_row], ignore_index=True)
-                st.session_state.voucher_df = merged_df
-                sync_vouchers_to_duckdb(merged_df)
-                sync_cabinet_map_from_db()
-                st.success(f"Đã thêm chứng từ **{new_so_ct.strip()}**.")
-                st.rerun()
-
-    st.divider()
-    st.subheader("Chỉnh sửa trực tiếp trên bảng & Xóa dòng")
-    if not cur_df.empty:
-        if len(cur_df) > 2000:
-            st.warning(
-                f"Dữ liệu có **{len(cur_df):,}** dòng. Để app không bị chậm khi chỉnh sửa bảng lớn, hãy lọc bớt ở tab **Tra cứu** hoặc dùng tab **Đặt tên cuốn, Tạo Tủ – Ngăn & Gán vị trí** để cập nhật hàng loạt bằng DuckDB."
-            )
-        edit_view = cur_df[STANDARD_COLS].head(2000).copy()
-        edited = st.data_editor(
-            edit_view,
-            use_container_width=True,
-            num_rows="dynamic",
-            hide_index=True,
-            key="main_voucher_editor",
-        )
-        if st.button("💾 Áp dụng thay đổi từ bảng"):
-            updated = edited.copy()
-            parsed_dt = pd.to_datetime(updated["Ngày CT"], dayfirst=True, errors="coerce")
-            iso_s = parsed_dt.dt.strftime("%Y-%m-%d").fillna("")
-            vn_s = parsed_dt.dt.strftime("%d/%m/%Y")
-            raw_d = updated["Ngày CT"].fillna("").astype(str).str.strip()
-            updated["Ngày CT"] = vn_s.where(iso_s != "", raw_d)
-            updated["_iso_date"] = iso_s
-            updated["Tên Cuốn chứng từ"] = updated["Tên Cuốn chứng từ"].fillna("").astype(str).str.strip()
-            updated["Tủ"] = updated["Tủ"].fillna("").astype(str).str.strip().replace("", "Chưa phân tủ")
-            updated["Ngăn"] = updated["Ngăn"].fillna("").astype(str).str.strip().replace("", "Chưa phân ngăn")
-
-            if len(cur_df) > 2000:
-                tail_df = cur_df.iloc[2000:].copy()
-                clean_updated = pd.concat([updated[STANDARD_COLS + ["_iso_date"]], tail_df], ignore_index=True)
-            else:
-                clean_updated = updated[STANDARD_COLS + ["_iso_date"]].reset_index(drop=True)
-
-            st.session_state.voucher_df = clean_updated
-            sync_vouchers_to_duckdb(clean_updated)
-            sync_cabinet_map_from_db()
-            st.success("Đã cập nhật bảng dữ liệu! Nhớ bấm **Tải file về lưu PC** khi hoàn tất.")
-            st.rerun()
-
-# ------------------------------------------
-# TAB 3: ĐẶT TÊN CUỐN, TẠO TỦ – NGĂN & GÁN VỊ TRÍ
+# TAB 2: ĐẶT TÊN CUỐN, TẠO TỦ – NGĂN & GÁN VỊ TRÍ
 # ------------------------------------------
 with tab_binders:
     if cur_df.empty:
@@ -895,7 +819,7 @@ with tab_binders:
 
         st.divider()
 
-        # --- PHẦN 2: TẠO TẠM TỦ & NGĂN TRÊN APP (TRÁI CHỌN/XEM - PHẢI NHẬP/TẠO CÙNG HÀNG) ---
+        # --- PHẦN 2: TẠO TẠM TỦ & NGĂN TRÊN APP ---
         st.subheader("2. Tạo danh sách Tủ & Ngăn tạm trên app")
         st.caption(
             "Tên Tủ không được trùng nhau. Tên Ngăn thuộc từng Tủ (chỉ kiểm tra không trùng trong cùng 1 Tủ, có thể trùng tên ngăn ở Tủ khác)."
@@ -936,7 +860,6 @@ with tab_binders:
 
         temp_cabs = get_temp_cabinets()
 
-        # Hàng 1: Trái chọn/xem Tủ đã có | Phải nhập Tủ mới + nút Tạo Tủ
         cab_left, cab_right = st.columns(2, border=True)
         with cab_left:
             st.markdown("**🚪 Tủ đã có (chọn Tủ để xem Ngăn tương ứng)**")
@@ -961,7 +884,6 @@ with tab_binders:
                     else:
                         st.error(msg)
 
-        # Hàng 2: Trái droplist Ngăn đã có của Tủ | Phải nhập Ngăn mới + nút Tạo Ngăn
         drw_left, drw_right = st.columns(2, border=True)
         drws_of_picked_cab = get_temp_drawers(selected_cab_for_create) if temp_cabs else []
 
