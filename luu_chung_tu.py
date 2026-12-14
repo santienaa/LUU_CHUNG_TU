@@ -24,13 +24,61 @@ STANDARD_COLS = [
 
 
 # ==========================================
-# 1. HÀM XỬ LÝ NGÀY, DUCKDB & FILE EXCEL
+# 1. DUCKDB ENGINE & HÀM XỬ LÝ DỮ LIỆU
 # ==========================================
+@st.cache_resource
+def get_db_conn():
+    """Giữ 1 kết nối DuckDB dùng chung trong phiên làm việc của app."""
+    return duckdb.connect(database=":memory:")
+
+
+def sync_vouchers_to_duckdb(df: pd.DataFrame):
+    """Đồng bộ DataFrame hiện tại vào bảng 'vouchers' trong DuckDB."""
+    con = get_db_conn()
+    if df.empty:
+        empty_df = pd.DataFrame(columns=STANDARD_COLS + ["_iso_date"])
+        empty_df["STT"] = pd.Series(dtype="float64")
+        for c in STANDARD_COLS + ["_iso_date"]:
+            if c != "STT":
+                empty_df[c] = pd.Series(dtype="str")
+        con.register("_tmp_vouchers", empty_df)
+        con.execute("CREATE OR REPLACE TABLE vouchers AS SELECT * FROM _tmp_vouchers")
+        con.unregister("_tmp_vouchers")
+        return
+
+    work = df.copy()
+    for col in STANDARD_COLS + ["_iso_date"]:
+        if col not in work.columns:
+            work[col] = ""
+    work["STT"] = pd.to_numeric(work["STT"], errors="coerce")
+    for c in STANDARD_COLS + ["_iso_date"]:
+        if c != "STT":
+            work[c] = work[c].fillna("").astype(str)
+    work = work[STANDARD_COLS + ["_iso_date"]]
+
+    con.register("_tmp_vouchers", work)
+    con.execute("CREATE OR REPLACE TABLE vouchers AS SELECT * FROM _tmp_vouchers")
+    con.unregister("_tmp_vouchers")
+
+
+def query_sql(sql: str, params: list | None = None) -> pd.DataFrame:
+    """Truy vấn trực tiếp bảng 'vouchers' trong DuckDB."""
+    con = get_db_conn()
+    try:
+        con.execute("SELECT 1 FROM vouchers LIMIT 1").fetchall()
+    except duckdb.CatalogException:
+        sync_vouchers_to_duckdb(st.session_state.get("voucher_df", pd.DataFrame()))
+
+    if params:
+        return con.execute(sql, params).df()
+    return con.execute(sql).df()
+
+
 def parse_vn_date(val):
     if val is None or (isinstance(val, float) and pd.isna(val)):
         return None
     s_val = str(val).strip()
-    if s_val == "" or s_val.lower() in ("nat", "nan", "none"):
+    if not s_val or s_val.lower() in ("nat", "nan", "none"):
         return None
     if isinstance(val, (datetime, date, pd.Timestamp)):
         return pd.to_datetime(val).strftime("%Y-%m-%d")
@@ -55,20 +103,18 @@ def fmt_vn_date(iso_str):
         return s
 
 
-def run_duckdb_query(df: pd.DataFrame, sql: str, params: list | None = None) -> pd.DataFrame:
-    """Thực thi câu lệnh SQL trên DataFrame thông qua DuckDB in-memory."""
-    con = duckdb.connect(database=":memory:")
+def read_excel_fast(file_bytes: bytes, sheet_name: str) -> pd.DataFrame:
+    """Ưu tiên engine calamine nếu có để đọc file Excel lớn nhanh hơn, fallback sang openpyxl."""
+    bio = io.BytesIO(file_bytes)
     try:
-        con.register("vouchers", df)
-        if params:
-            return con.execute(sql, params).df()
-        return con.execute(sql).df()
-    finally:
-        con.close()
+        return pd.read_excel(bio, sheet_name=sheet_name, engine="calamine")
+    except Exception:
+        bio.seek(0)
+        return pd.read_excel(bio, sheet_name=sheet_name, engine="openpyxl")
 
 
+@st.cache_data(show_spinner=False)
 def make_template_excel() -> bytes:
-    """Tạo file Excel mẫu đúng chuẩn cột."""
     guide_df = pd.DataFrame(
         [
             {
@@ -102,7 +148,6 @@ def export_data_excel(df: pd.DataFrame) -> bytes:
 
 
 def normalize_uploaded_df(raw_df: pd.DataFrame) -> pd.DataFrame:
-    """Chuẩn hóa dữ liệu từ file người dùng upload lên."""
     df = raw_df.copy()
     df.columns = [str(c).strip() for c in df.columns]
 
@@ -128,10 +173,16 @@ def normalize_uploaded_df(raw_df: pd.DataFrame) -> pd.DataFrame:
     return df[STANDARD_COLS + ["_iso_date"]].reset_index(drop=True)
 
 
+# ==========================================
+# 2. TRẠNG THÁI PHIÊN & DANH SÁCH TỦ - NGĂN TẠM
+# ==========================================
 if "voucher_df" not in st.session_state:
     st.session_state.voucher_df = pd.DataFrame(columns=STANDARD_COLS + ["_iso_date"])
+    sync_vouchers_to_duckdb(st.session_state.voucher_df)
+
 if "source_filename" not in st.session_state:
     st.session_state.source_filename = ""
+
 if "temp_cabinet_map" not in st.session_state:
     st.session_state.temp_cabinet_map = {}
 
@@ -140,14 +191,10 @@ def _norm_key(s: str) -> str:
     return " ".join((s or "").strip().lower().split())
 
 
-def sync_from_dataframe(df: pd.DataFrame):
-    """Nạp danh sách Tủ và các Ngăn thuộc từng Tủ từ file dữ liệu bằng DuckDB."""
+def sync_cabinet_map_from_db():
+    """Nạp danh sách Tủ và Ngăn thuộc từng Tủ từ bảng DuckDB."""
     st.session_state.temp_cabinet_map = {}
-    if df.empty:
-        return
-
-    pairs_df = run_duckdb_query(
-        df,
+    pairs_df = query_sql(
         """
         SELECT DISTINCT
             TRIM("Tủ") AS tu,
@@ -156,9 +203,8 @@ def sync_from_dataframe(df: pd.DataFrame):
         WHERE TRIM(COALESCE("Tủ", '')) <> ''
           AND TRIM("Tủ") <> 'Chưa phân tủ'
         ORDER BY tu, ngan
-        """,
+        """
     )
-
     for _, r in pairs_df.iterrows():
         tu = str(r["tu"] or "").strip()
         ngan = str(r["ngan"] or "").strip()
@@ -178,7 +224,6 @@ def sync_from_dataframe(df: pd.DataFrame):
 
 
 def create_temp_cabinet(tu_name: str) -> tuple[bool, str]:
-    """Tạo Tủ mới vào danh sách tạm trên app; tên Tủ không được trùng nhau."""
     clean = " ".join((tu_name or "").strip().split())
     if not clean:
         return False, "Vui lòng nhập tên Tủ."
@@ -192,7 +237,6 @@ def create_temp_cabinet(tu_name: str) -> tuple[bool, str]:
 
 
 def create_temp_drawer(tu_name: str, ngan_name: str) -> tuple[bool, str]:
-    """Tạo Ngăn mới thuộc Tủ đã chọn; chỉ kiểm tra không trùng trong cùng 1 Tủ."""
     tu_clean = (tu_name or "").strip()
     ngan_clean = " ".join((ngan_name or "").strip().split())
     if not tu_clean or tu_clean not in st.session_state.temp_cabinet_map:
@@ -222,20 +266,15 @@ def get_temp_drawers(tu_name: str) -> list[str]:
 
 
 # ==========================================
-# 2. TRUY VẤN LỌC & MÔ PHỎNG BẰNG DUCKDB
+# 3. LỌC & MÔ PHỎNG TRỰC QUAN BẰNG DUCKDB
 # ==========================================
 def filter_by_columns_duckdb(
-    df: pd.DataFrame,
     so_ct_q: str,
     loai_ct_q: str,
     tu_ngay_q: str,
     den_ngay_q: str,
     cuon_q: str,
 ):
-    """Lọc dữ liệu bằng DuckDB SQL; trả về (filtered_df, has_any_filter, date_error_msg)."""
-    if df.empty:
-        return pd.DataFrame(), False, None
-
     where_clauses = []
     params = []
     has_any_filter = False
@@ -294,12 +333,11 @@ def filter_by_columns_duckdb(
             "Số CT" ASC,
             "STT" ASC NULLS LAST
     """
-    out = run_duckdb_query(df, sql, params)
+    out = query_sql(sql, params)
     return out.reset_index(drop=True), True, None
 
 
 def render_visual_map(
-    df: pd.DataFrame,
     active_cab: str | None = None,
     active_drw: str | None = None,
     active_binder: str | None = None,
@@ -307,7 +345,24 @@ def render_visual_map(
     only_active_drw: bool = False,
     matched_pairs: set[tuple[str, str]] | None = None,
 ):
-    if df.empty:
+    agg_map = query_sql(
+        """
+        SELECT
+            COALESCE("Tủ", 'Chưa phân tủ') AS tu,
+            COALESCE("Ngăn", 'Chưa phân ngăn') AS ngan,
+            CASE
+                WHEN TRIM(COALESCE("Tên Cuốn chứng từ", '')) = '' THEN '(Chưa đặt tên cuốn)'
+                ELSE TRIM("Tên Cuốn chứng từ")
+            END AS binder_show,
+            COUNT(DISTINCT "Số CT") AS so_ct_n,
+            COUNT(*) AS dong_n
+        FROM vouchers
+        GROUP BY 1, 2, 3
+        ORDER BY 1, 2, 3
+        """
+    )
+
+    if agg_map.empty:
         st.info("Chưa có dữ liệu vị trí Tủ – Ngăn để mô phỏng.")
         return
 
@@ -385,27 +440,6 @@ def render_visual_map(
         unsafe_allow_html=True,
     )
 
-    agg_map = run_duckdb_query(
-        df,
-        """
-        SELECT
-            COALESCE("Tủ", 'Chưa phân tủ') AS tu,
-            COALESCE("Ngăn", 'Chưa phân ngăn') AS ngan,
-            CASE
-                WHEN TRIM(COALESCE("Tên Cuốn chứng từ", '')) = '' THEN '(Chưa đặt tên cuốn)'
-                ELSE TRIM("Tên Cuốn chứng từ")
-            END AS binder_show,
-            COUNT(DISTINCT "Số CT") AS so_ct_n,
-            COUNT(*) AS dong_n
-        FROM vouchers
-        GROUP BY 1, 2, 3
-        ORDER BY 1, 2, 3
-        """,
-    )
-
-    if agg_map.empty:
-        return
-
     cabs = sorted(agg_map["tu"].unique().tolist())
     if only_active_cab and active_cab:
         cabs = [c for c in cabs if c == active_cab]
@@ -468,7 +502,7 @@ def render_visual_map(
 
 
 # ==========================================
-# 3. THANH TRÊN: TẢI FILE MẪU / UPLOAD / TẢI FILE VỀ PC
+# 4. THANH TRÊN: TẢI FILE MẪU / UPLOAD / TẢI FILE VỀ PC
 # ==========================================
 st.title("🗄️ Quản Lý & Định Vị Chứng Từ Lưu Trữ (Làm Việc Với File Excel PC)")
 
@@ -492,16 +526,18 @@ with top2:
     if uploaded is not None:
         file_sig = f"{uploaded.name}_{uploaded.size}"
         if st.session_state.get("_loaded_sig") != file_sig:
-            xl = pd.ExcelFile(uploaded)
+            file_bytes = uploaded.getvalue()
+            xl = pd.ExcelFile(io.BytesIO(file_bytes))
             sheet_default = (
                 "chung_tu"
                 if "chung_tu" in xl.sheet_names
                 else ("kvct" if "kvct" in xl.sheet_names else xl.sheet_names[0])
             )
-            raw = pd.read_excel(uploaded, sheet_name=sheet_default)
+            raw = read_excel_fast(file_bytes, sheet_default)
             norm_df = normalize_uploaded_df(raw)
             st.session_state.voucher_df = norm_df
-            sync_from_dataframe(norm_df)
+            sync_vouchers_to_duckdb(norm_df)
+            sync_cabinet_map_from_db()
             st.session_state.source_filename = uploaded.name
             st.session_state["_loaded_sig"] = file_sig
             st.rerun()
@@ -527,15 +563,14 @@ cur_df = st.session_state.voucher_df
 if cur_df.empty:
     st.warning("Chưa có dữ liệu nào được tải lên. Hãy bấm **Tải file Excel mẫu** hoặc **Upload file chứng từ từ PC** để bắt đầu.")
 else:
-    stats_df = run_duckdb_query(
-        cur_df,
+    stats_df = query_sql(
         """
         SELECT
             COUNT(*) AS total_rows,
             COUNT(DISTINCT "Số CT") AS total_so_ct,
             COUNT(DISTINCT NULLIF(TRIM(COALESCE("Tên Cuốn chứng từ", '')), '')) AS total_binders
         FROM vouchers
-        """,
+        """
     )
     st.caption(
         f"Đang làm việc trên **{int(stats_df.loc[0, 'total_rows']):,}** dòng | "
@@ -557,13 +592,11 @@ with tab_search:
     st.subheader("Nhập / chọn thông tin lọc theo từng cột")
 
     if not cur_df.empty:
-        loai_rows = run_duckdb_query(
-            cur_df,
-            'SELECT DISTINCT TRIM("Loại Chứng từ") AS v FROM vouchers WHERE TRIM(COALESCE("Loại Chứng từ", \'\')) <> \'\' ORDER BY 1',
+        loai_rows = query_sql(
+            'SELECT DISTINCT TRIM("Loại Chứng từ") AS v FROM vouchers WHERE TRIM(COALESCE("Loại Chứng từ", \'\')) <> \'\' ORDER BY 1'
         )
-        cuon_rows = run_duckdb_query(
-            cur_df,
-            'SELECT DISTINCT TRIM("Tên Cuốn chứng từ") AS v FROM vouchers WHERE TRIM(COALESCE("Tên Cuốn chứng từ", \'\')) <> \'\' ORDER BY 1',
+        cuon_rows = query_sql(
+            'SELECT DISTINCT TRIM("Tên Cuốn chứng từ") AS v FROM vouchers WHERE TRIM(COALESCE("Tên Cuốn chứng từ", \'\')) <> \'\' ORDER BY 1'
         )
         loai_options = ["Tất cả"] + loai_rows["v"].tolist()
         cuon_options = ["Tất cả"] + cuon_rows["v"].tolist()
@@ -591,7 +624,7 @@ with tab_search:
     with o3:
         show_all = st.checkbox("Hiện toàn bộ sơ đồ", value=False)
 
-    hit_df, has_filter, date_err = filter_by_columns_duckdb(cur_df, f_so_ct, f_loai_ct, f_tu_ngay, f_den_ngay, f_cuon)
+    hit_df, has_filter, date_err = filter_by_columns_duckdb(f_so_ct, f_loai_ct, f_tu_ngay, f_den_ngay, f_cuon)
 
     if date_err:
         st.error(date_err)
@@ -599,19 +632,15 @@ with tab_search:
         if hit_df.empty:
             st.warning("Không tìm thấy chứng từ nào khớp với điều kiện lọc hiện tại.")
             if show_all:
-                render_visual_map(cur_df)
+                render_visual_map()
         else:
-            hit_stats = run_duckdb_query(
-                hit_df,
-                'SELECT COUNT(*) AS n_rows, COUNT(DISTINCT "Số CT") AS n_ct FROM vouchers',
-            )
-            st.success(
-                f"Tìm thấy **{int(hit_stats.loc[0, 'n_rows']):,}** dòng thuộc "
-                f"**{int(hit_stats.loc[0, 'n_ct']):,}** Số CT."
-            )
+            n_rows_hit = len(hit_df)
+            n_ct_hit = hit_df["Số CT"].nunique()
+            st.success(f"Tìm thấy **{n_rows_hit:,}** dòng thuộc **{n_ct_hit:,}** Số CT.")
 
-            pos_grp = run_duckdb_query(
-                hit_df,
+            con = get_db_conn()
+            con.register("_hit_tmp", hit_df)
+            pos_grp = con.execute(
                 """
                 SELECT
                     CASE
@@ -622,11 +651,13 @@ with tab_search:
                     COALESCE("Ngăn", 'Chưa phân ngăn') AS "Ngăn",
                     COUNT(DISTINCT "Số CT") AS so_ct_n,
                     COUNT(*) AS dong_n
-                FROM vouchers
+                FROM _hit_tmp
                 GROUP BY 1, 2, 3
                 ORDER BY 1, 2, 3
-                """,
-            )
+                """
+            ).df()
+            con.unregister("_hit_tmp")
+
             pos_options = [
                 f"{r['_cuon_label']}  ➔  {r['Tủ']} / {r['Ngăn']} ({int(r['so_ct_n'])} Số CT)"
                 for _, r in pos_grp.iterrows()
@@ -642,7 +673,6 @@ with tab_search:
 
             st.subheader("🗺️ Mô phỏng trực quan vị trí lưu trữ")
             render_visual_map(
-                cur_df,
                 active_cab=p_row["Tủ"],
                 active_drw=p_row["Ngăn"],
                 active_binder=p_row["_cuon_label"],
@@ -661,7 +691,7 @@ with tab_search:
     else:
         st.info("Nhập **Số CT**, khoảng **Từ ngày / Đến ngày**, hoặc chọn **Loại Chứng từ** / **Tên Cuốn chứng từ** ở các ô trên để lọc.")
         if show_all:
-            render_visual_map(cur_df)
+            render_visual_map()
 
 # ------------------------------------------
 # TAB 2: THÊM / SỬA / XÓA CHỨNG TỪ
@@ -670,9 +700,8 @@ with tab_edit:
     st.subheader("Thêm chứng từ mới")
     existing_cabs = get_temp_cabinets()
     existing_binders = (
-        run_duckdb_query(
-            cur_df,
-            'SELECT DISTINCT TRIM("Tên Cuốn chứng từ") AS v FROM vouchers WHERE TRIM(COALESCE("Tên Cuốn chứng từ", \'\')) <> \'\' ORDER BY 1',
+        query_sql(
+            'SELECT DISTINCT TRIM("Tên Cuốn chứng từ") AS v FROM vouchers WHERE TRIM(COALESCE("Tên Cuốn chứng từ", \'\')) <> \'\' ORDER BY 1'
         )["v"].tolist()
         if not cur_df.empty
         else []
@@ -722,7 +751,8 @@ with tab_edit:
                 )
                 merged_df = pd.concat([st.session_state.voucher_df, add_row], ignore_index=True)
                 st.session_state.voucher_df = merged_df
-                sync_from_dataframe(merged_df)
+                sync_vouchers_to_duckdb(merged_df)
+                sync_cabinet_map_from_db()
                 st.success(f"Đã thêm chứng từ **{new_so_ct.strip()}**.")
                 st.rerun()
 
@@ -760,7 +790,8 @@ with tab_edit:
                 clean_updated = updated[STANDARD_COLS + ["_iso_date"]].reset_index(drop=True)
 
             st.session_state.voucher_df = clean_updated
-            sync_from_dataframe(clean_updated)
+            sync_vouchers_to_duckdb(clean_updated)
+            sync_cabinet_map_from_db()
             st.success("Đã cập nhật bảng dữ liệu! Nhớ bấm **Tải file về lưu PC** khi hoàn tất.")
             st.rerun()
 
@@ -772,13 +803,12 @@ with tab_binders:
         st.info("Upload file dữ liệu để đặt tên cuốn, tạo Tủ – Ngăn và gán vị trí.")
     else:
         blank_count = int(
-            run_duckdb_query(
-                cur_df,
-                "SELECT COUNT(*) AS c FROM vouchers WHERE TRIM(COALESCE(\"Tên Cuốn chứng từ\", '')) = ''",
+            query_sql(
+                "SELECT COUNT(*) AS c FROM vouchers WHERE TRIM(COALESCE(\"Tên Cuốn chứng từ\", '')) = ''"
             ).loc[0, "c"]
         )
 
-        # --- PHẦN 1: TỰ ĐỘNG ĐẶT TÊN CUỐN BẰNG DUCKDB (CHỈ CHO DÒNG ĐANG TRỐNG) ---
+        # --- PHẦN 1: TỰ ĐỘNG ĐẶT TÊN CUỐN BẰNG DUCKDB ---
         st.subheader("1. Tự động đặt tên cuốn (chỉ áp dụng cho dòng còn trống 'Tên Cuốn chứng từ')")
         st.caption(f"Hiện có **{blank_count:,}** dòng đang để trống cột **Tên Cuốn chứng từ**.")
 
@@ -807,7 +837,6 @@ with tab_binders:
                             END AS new_binder_name
                         FROM vouchers v
                     """
-                    df_b = run_duckdb_query(cur_df, sql_gen)
                 elif name_mode == "Theo ngày (DD/MM/YYYY)":
                     sql_gen = """
                         SELECT
@@ -824,7 +853,6 @@ with tab_binders:
                             END AS new_binder_name
                         FROM vouchers v
                     """
-                    df_b = run_duckdb_query(cur_df, sql_gen)
                 else:
                     sql_gen = """
                         WITH bounds AS (
@@ -857,17 +885,17 @@ with tab_binders:
                         FROM vouchers v
                         LEFT JOIN bounds b ON TRIM(COALESCE(v."Loại Chứng từ", '')) = b.loai_key
                     """
-                    df_b = run_duckdb_query(cur_df, sql_gen)
-
+                df_b = query_sql(sql_gen)
                 df_b["Tên Cuốn chứng từ"] = df_b["new_binder_name"]
-                df_b = df_b.drop(columns=["new_binder_name"])
-                st.session_state.voucher_df = df_b[STANDARD_COLS + ["_iso_date"]].reset_index(drop=True)
+                df_b = df_b.drop(columns=["new_binder_name"])[STANDARD_COLS + ["_iso_date"]].reset_index(drop=True)
+                st.session_state.voucher_df = df_b
+                sync_vouchers_to_duckdb(df_b)
                 st.success(f"Đã tự động đặt tên cuốn cho **{blank_count:,}** dòng còn trống bằng DuckDB!")
                 st.rerun()
 
         st.divider()
 
-        # --- PHẦN 2: TẠO TẠM TỦ & NGĂN TRÊN APP (TRÁI CHỌN/XEM - PHẢI NHẬP/TẠO CÙNG HÀNG, ĐÓNG KHUNG) ---
+        # --- PHẦN 2: TẠO TẠM TỦ & NGĂN TRÊN APP (TRÁI CHỌN/XEM - PHẢI NHẬP/TẠO CÙNG HÀNG) ---
         st.subheader("2. Tạo danh sách Tủ & Ngăn tạm trên app")
         st.caption(
             "Tên Tủ không được trùng nhau. Tên Ngăn thuộc từng Tủ (chỉ kiểm tra không trùng trong cùng 1 Tủ, có thể trùng tên ngăn ở Tủ khác)."
@@ -876,35 +904,6 @@ with tab_binders:
         st.markdown(
             textwrap.dedent("""
             <style>
-            .panel-box-cab {
-                border: 1.5px solid #94a3b8;
-                border-radius: 10px;
-                padding: 12px 14px;
-                margin-bottom: 12px;
-                background-color: #f8fafc;
-            }
-            .panel-box-drw {
-                border: 1.5px solid #93c5fd;
-                border-radius: 10px;
-                padding: 12px 14px;
-                margin-bottom: 12px;
-                background-color: #f0f9ff;
-            }
-            .panel-title {
-                font-weight: 700;
-                font-size: 0.98rem;
-                color: #0f172a;
-                margin-bottom: 8px;
-            }
-            .scroll-binder-box {
-                max-height: 250px;
-                overflow-y: auto;
-                overflow-x: auto;
-                border: 1.5px solid #cbd5e1;
-                border-radius: 8px;
-                padding: 8px 10px;
-                background-color: #ffffff;
-            }
             .picked-binder-row {
                 background-color: #dcfce7;
                 border-left: 4px solid #16a34a;
@@ -937,19 +936,18 @@ with tab_binders:
 
         temp_cabs = get_temp_cabinets()
 
-        # Hàng 1: Bên trái chọn/xem Tủ đã có | Bên phải nhập Tủ mới + nút Tạo Tủ
-        cab_left, cab_right = st.columns(2)
+        # Hàng 1: Trái chọn/xem Tủ đã có | Phải nhập Tủ mới + nút Tạo Tủ
+        cab_left, cab_right = st.columns(2, border=True)
         with cab_left:
-            st.markdown('<div class="panel-box-cab"><div class="panel-title">🚪 Tủ đã có (chọn Tủ để xem Ngăn tương ứng)</div>', unsafe_allow_html=True)
+            st.markdown("**🚪 Tủ đã có (chọn Tủ để xem Ngăn tương ứng)**")
             selected_cab_for_create = st.selectbox(
                 "Chọn Tủ:",
                 options=temp_cabs if temp_cabs else ["(Chưa có Tủ nào)"],
                 key="create_panel_pick_cab",
             )
-            st.markdown("</div>", unsafe_allow_html=True)
 
         with cab_right:
-            st.markdown('<div class="panel-box-cab"><div class="panel-title">➕ Tạo Tủ mới (tên Tủ không trùng)</div>', unsafe_allow_html=True)
+            st.markdown("**➕ Tạo Tủ mới (tên Tủ không trùng)**")
             c_in, c_btn = st.columns([2.2, 1.0])
             with c_in:
                 new_cab_name = st.text_input("Tên Tủ mới:", placeholder="Ví dụ: Tủ 02", key="input_new_cab_name")
@@ -962,29 +960,21 @@ with tab_binders:
                         st.rerun()
                     else:
                         st.error(msg)
-            st.markdown("</div>", unsafe_allow_html=True)
 
-        # Hàng 2: Bên trái droplist Ngăn đã có của Tủ | Bên phải nhập Ngăn mới + nút Tạo Ngăn
-        drw_left, drw_right = st.columns(2)
+        # Hàng 2: Trái droplist Ngăn đã có của Tủ | Phải nhập Ngăn mới + nút Tạo Ngăn
+        drw_left, drw_right = st.columns(2, border=True)
         drws_of_picked_cab = get_temp_drawers(selected_cab_for_create) if temp_cabs else []
 
         with drw_left:
-            st.markdown(
-                f'<div class="panel-box-drw"><div class="panel-title">🗄️ Ngăn đã có thuộc \'{selected_cab_for_create}\'</div>',
-                unsafe_allow_html=True,
-            )
+            st.markdown(f"**🗄️ Ngăn đã có thuộc '{selected_cab_for_create}'**")
             st.selectbox(
                 "Danh sách Ngăn của Tủ đã chọn:",
                 options=drws_of_picked_cab if drws_of_picked_cab else ["(Tủ này chưa có Ngăn nào)"],
                 key=f"view_drws_droplist_{selected_cab_for_create}",
             )
-            st.markdown("</div>", unsafe_allow_html=True)
 
         with drw_right:
-            st.markdown(
-                f'<div class="panel-box-drw"><div class="panel-title">➕ Tạo Ngăn mới thuộc \'{selected_cab_for_create}\'</div>',
-                unsafe_allow_html=True,
-            )
+            st.markdown(f"**➕ Tạo Ngăn mới thuộc '{selected_cab_for_create}'**")
             d_in, d_btn = st.columns([2.2, 1.0])
             with d_in:
                 new_drw_name = st.text_input("Tên Ngăn mới:", placeholder="Ví dụ: Ngăn 1", key="input_new_drw_name")
@@ -997,7 +987,6 @@ with tab_binders:
                         st.rerun()
                     else:
                         st.error(msg)
-            st.markdown("</div>", unsafe_allow_html=True)
 
         if temp_cabs:
             summary_items = [
@@ -1008,11 +997,10 @@ with tab_binders:
 
         st.divider()
 
-        # --- PHẦN 3: KHUNG CHỌN CUỐN BÊN TRÁI (CÓ LỌC + SCROLL DỌC/NGANG) & KHUNG GÁN TỦ-NGĂN BÊN PHẢI ---
+        # --- PHẦN 3: KHUNG CHỌN CUỐN BÊN TRÁI & KHUNG GÁN TỦ-NGĂN BÊN PHẢI ---
         st.subheader("3. Gán Tủ – Ngăn cho 1 hoặc nhiều cuốn chứng từ")
 
-        cuon_summary = run_duckdb_query(
-            cur_df,
+        cuon_summary = query_sql(
             """
             SELECT
                 TRIM("Tên Cuốn chứng từ") AS "Tên Cuốn chứng từ",
@@ -1024,16 +1012,16 @@ with tab_binders:
             WHERE TRIM(COALESCE("Tên Cuốn chứng từ", '')) <> ''
             GROUP BY 1, 2
             ORDER BY 1
-            """,
+            """
         ).reset_index(drop=True)
 
         if cuon_summary.empty:
             st.info("Chưa có cuốn nào được đặt tên. Hãy dùng nút **Tự động đặt tên cuốn** ở mục 1.")
         else:
-            col_pick_left, col_assign_right = st.columns([1.45, 1.0])
+            col_pick_left, col_assign_right = st.columns([1.45, 1.0], border=True)
 
             with col_pick_left:
-                st.markdown("**Danh sách cuốn (bên trái — lọc nhanh, cuộn dọc/ngang, tick chọn tô màu xanh)**")
+                st.markdown("**Danh sách cuốn (lọc nhanh, cuộn dọc/ngang, tick chọn tô màu xanh)**")
                 flt_q_col, flt_t_col = st.columns([1.3, 1.0])
                 with flt_q_col:
                     cuon_search_txt = st.text_input("Tìm tên cuốn:", placeholder="Gõ tên cuốn để lọc...", key="binder_filter_txt")
@@ -1069,7 +1057,6 @@ with tab_binders:
                 )
 
                 with st.container(height=270):
-                    st.markdown('<div class="scroll-binder-box">', unsafe_allow_html=True)
                     if not visible_indices:
                         st.caption("Không có cuốn nào khớp bộ lọc hiện tại.")
                     for idx in visible_indices:
@@ -1095,7 +1082,6 @@ with tab_binders:
                                 f'— Hiện tại: {r["tu_hien_tai"]} / {r["ngan_hien_tai"]} ({int(r["so_ct_n"])} Số CT)</span></div>',
                                 unsafe_allow_html=True,
                             )
-                    st.markdown("</div>", unsafe_allow_html=True)
 
             selected_cuon_names = [
                 cuon_summary.iloc[i]["Tên Cuốn chứng từ"]
@@ -1104,7 +1090,7 @@ with tab_binders:
             ]
 
             with col_assign_right:
-                st.markdown("**Chọn Tủ & Ngăn đích (bên phải tương ứng)**")
+                st.markdown("**Chọn Tủ & Ngăn đích**")
                 if not temp_cabs:
                     st.warning("Chưa có Tủ nào trong danh sách tạm. Hãy tạo Tủ ở mục 2 phía trên.")
                 else:
@@ -1128,32 +1114,31 @@ with tab_binders:
                         elif not drws_of_assign_cab:
                             st.error(f"'{sel_assign_cab}' chưa có Ngăn nào. Hãy tạo Ngăn ở mục 2 trước.")
                         else:
-                            con = duckdb.connect(database=":memory:")
-                            try:
-                                con.register("vouchers", cur_df)
-                                con.register("selected_binders", pd.DataFrame({"c_name": selected_cuon_names}))
-                                updated_df = con.execute(
-                                    """
-                                    SELECT
-                                        v."STT",
-                                        v."Số CT",
-                                        v."Ngày CT",
-                                        v."Loại Chứng từ",
-                                        v."Bộ phận",
-                                        v."Tên Cuốn chứng từ",
-                                        CASE WHEN sb.c_name IS NOT NULL THEN ? ELSE v."Tủ" END AS "Tủ",
-                                        CASE WHEN sb.c_name IS NOT NULL THEN ? ELSE v."Ngăn" END AS "Ngăn",
-                                        v."_iso_date"
-                                    FROM vouchers v
-                                    LEFT JOIN selected_binders sb
-                                        ON TRIM(COALESCE(v."Tên Cuốn chứng từ", '')) = sb.c_name
-                                    """,
-                                    [sel_assign_cab, sel_assign_drw],
-                                ).df()
-                            finally:
-                                con.close()
+                            con = get_db_conn()
+                            con.register("_sel_binders", pd.DataFrame({"c_name": selected_cuon_names}))
+                            updated_df = con.execute(
+                                """
+                                SELECT
+                                    v."STT",
+                                    v."Số CT",
+                                    v."Ngày CT",
+                                    v."Loại Chứng từ",
+                                    v."Bộ phận",
+                                    v."Tên Cuốn chứng từ",
+                                    CASE WHEN sb.c_name IS NOT NULL THEN ? ELSE v."Tủ" END AS "Tủ",
+                                    CASE WHEN sb.c_name IS NOT NULL THEN ? ELSE v."Ngăn" END AS "Ngăn",
+                                    v."_iso_date"
+                                FROM vouchers v
+                                LEFT JOIN _sel_binders sb
+                                    ON TRIM(COALESCE(v."Tên Cuốn chứng từ", '')) = sb.c_name
+                                """,
+                                [sel_assign_cab, sel_assign_drw],
+                            ).df()
+                            con.unregister("_sel_binders")
 
-                            st.session_state.voucher_df = updated_df[STANDARD_COLS + ["_iso_date"]].reset_index(drop=True)
+                            clean_u = updated_df[STANDARD_COLS + ["_iso_date"]].reset_index(drop=True)
+                            st.session_state.voucher_df = clean_u
+                            sync_vouchers_to_duckdb(clean_u)
                             st.success(
                                 f"Đã gán **{len(selected_cuon_names)}** cuốn vào **{sel_assign_cab} ➔ {sel_assign_drw}**!"
                             )
@@ -1164,8 +1149,7 @@ with tab_binders:
         # --- PHẦN 4: TỔNG HỢP CUỐN + DROPLIST LỌC TỦ & NGĂN TƯƠNG ỨNG ---
         st.subheader("Tổng hợp các Cuốn đang có trong dữ liệu")
 
-        sum_b = run_duckdb_query(
-            cur_df,
+        sum_b = query_sql(
             """
             SELECT
                 CASE
@@ -1182,7 +1166,7 @@ with tab_binders:
             FROM vouchers
             GROUP BY 1, 2, 5, 6
             ORDER BY 5, 6, 1, 2
-            """,
+            """
         )
         sum_b["Từ ngày"] = sum_b["min_iso"].apply(fmt_vn_date)
         sum_b["Đến ngày"] = sum_b["max_iso"].apply(fmt_vn_date)
