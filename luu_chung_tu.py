@@ -24,6 +24,7 @@ STANDARD_COLS = [
     "Ngăn",
 ]
 
+LAYOUT_COLS = ["Tủ", "Ngăn", "Cột", "Dòng", "Số cột lưới"]
 COORD_PATTERN = re.compile(r"\(\s*C(\d+)\s*[-–]\s*D(\d+)\s*\)", re.IGNORECASE)
 
 
@@ -117,66 +118,6 @@ def read_excel_fast(file_bytes: bytes, sheet_name: str) -> pd.DataFrame:
         return pd.read_excel(bio, sheet_name=sheet_name, engine="openpyxl")
 
 
-@st.cache_data(show_spinner=False)
-def make_template_excel() -> bytes:
-    guide_df = pd.DataFrame(
-        [
-            {
-                "STT": 1,
-                "Số CT": "BC00001/01",
-                "Ngày CT": "01/01/2026",
-                "Loại Chứng từ": "BÁO CÓ NGÂN HÀNG",
-                "Bộ phận": "ND",
-                "Tên Cuốn chứng từ": "Cuốn BÁO CÓ NGÂN HÀNG (01/01/2026 - 31/01/2026)",
-                "Tủ": "Tủ 01",
-                "Ngăn": "Ngăn 1 (C1-D1)",
-            }
-        ]
-    )
-    buf = io.BytesIO()
-    with pd.ExcelWriter(buf, engine="openpyxl") as writer:
-        guide_df.to_excel(writer, index=False, sheet_name="chung_tu")
-    return buf.getvalue()
-
-
-def export_data_excel(df: pd.DataFrame) -> bytes:
-    out_df = df.copy()
-    for col in STANDARD_COLS:
-        if col not in out_df.columns:
-            out_df[col] = ""
-    out_df = out_df[STANDARD_COLS]
-    buf = io.BytesIO()
-    with pd.ExcelWriter(buf, engine="openpyxl") as writer:
-        out_df.to_excel(writer, index=False, sheet_name="chung_tu")
-    return buf.getvalue()
-
-
-def normalize_uploaded_df(raw_df: pd.DataFrame) -> pd.DataFrame:
-    df = raw_df.copy()
-    df.columns = [str(c).strip() for c in df.columns]
-
-    for col in STANDARD_COLS:
-        if col not in df.columns:
-            df[col] = ""
-
-    df["STT"] = pd.to_numeric(df["STT"], errors="coerce")
-    for text_col in ["Số CT", "Loại Chứng từ", "Bộ phận", "Tên Cuốn chứng từ", "Tủ", "Ngăn"]:
-        df[text_col] = df[text_col].fillna("").astype(str).str.strip()
-
-    parsed_dt = pd.to_datetime(df["Ngày CT"], dayfirst=True, errors="coerce")
-    iso_series = parsed_dt.dt.strftime("%Y-%m-%d").fillna("")
-    vn_series = parsed_dt.dt.strftime("%d/%m/%Y")
-
-    raw_str = df["Ngày CT"].fillna("").astype(str).str.strip()
-    df["Ngày CT"] = vn_series.where(iso_series != "", raw_str)
-
-    df.loc[df["Tủ"] == "", "Tủ"] = "Chưa phân tủ"
-    df.loc[df["Ngăn"] == "", "Ngăn"] = "Chưa phân ngăn"
-    df["_iso_date"] = iso_series
-
-    return df[STANDARD_COLS + ["_iso_date"]].reset_index(drop=True)
-
-
 # ==========================================
 # 2. TRẠNG THÁI PHIÊN & QUẢN LÝ TỦ - NGĂN
 # ==========================================
@@ -233,9 +174,117 @@ def extract_cd_coords(drawer_label: str) -> tuple[int | None, int | None]:
     return None, None
 
 
-def sync_cabinet_map_from_db():
-    """Nạp danh sách Tủ và Ngăn thuộc từng Tủ từ bảng DuckDB."""
+def get_temp_cabinets() -> list[str]:
+    return list(st.session_state.temp_cabinet_map.keys())
+
+
+def get_temp_drawers(tu_name: str) -> list[str]:
+    if not tu_name or tu_name not in st.session_state.temp_cabinet_map:
+        return []
+    return list(st.session_state.temp_cabinet_map[tu_name])
+
+
+def build_layout_df(cab_map: dict, default_cols: int = 2) -> pd.DataFrame:
+    """Xuất bảng mô tả toàn bộ Tủ – Ngăn và tọa độ Cột/Dòng (bao gồm cả tủ/ngăn chưa có chứng từ)."""
+    rows = []
+    base_cols = max(1, int(default_cols or 2))
+
+    for tu_name, drw_list in (cab_map or {}).items():
+        tu_clean = str(tu_name or "").strip()
+        if not tu_clean or tu_clean == "Chưa phân tủ":
+            continue
+
+        parsed = [(d, *extract_cd_coords(d)) for d in (drw_list or [])]
+        exp_c = [c for _, c, _ in parsed if c is not None]
+        exp_r = [r for _, _, r in parsed if r is not None]
+        unplaced = sum(1 for _, c, r in parsed if c is None or r is None)
+        max_c = max([base_cols] + exp_c)
+        fb_rows = max(1, math.ceil(unplaced / max_c)) if unplaced > 0 else 1
+        max_r = max([fb_rows] + exp_r)
+
+        occupied = {(c, r) for _, c, r in parsed if c is not None and r is not None}
+        free_slots = [
+            (c, r)
+            for c in range(1, max_c + 1)
+            for r in range(1, max_r + 1)
+            if (c, r) not in occupied
+        ]
+        free_iter = iter(free_slots)
+
+        if not parsed:
+            rows.append(
+                {
+                    "Tủ": tu_clean,
+                    "Ngăn": "",
+                    "Cột": 1,
+                    "Dòng": 1,
+                    "Số cột lưới": int(max_c),
+                }
+            )
+        else:
+            for d_name, c_exp, r_exp in parsed:
+                if c_exp is not None and r_exp is not None:
+                    c_pos, r_pos = c_exp, r_exp
+                else:
+                    c_pos, r_pos = next(free_iter, (1, 1))
+                rows.append(
+                    {
+                        "Tủ": tu_clean,
+                        "Ngăn": str(d_name).strip(),
+                        "Cột": int(c_pos),
+                        "Dòng": int(r_pos),
+                        "Số cột lưới": int(max_c),
+                    }
+                )
+
+    if not rows:
+        return pd.DataFrame(columns=LAYOUT_COLS)
+    return pd.DataFrame(rows, columns=LAYOUT_COLS)
+
+
+def restore_cabinet_map_from_layout_and_db(layout_df: pd.DataFrame | None = None):
+    """Khôi phục danh sách Tủ – Ngăn từ sheet 'so_do_tu_ngan' (nếu có) và bổ sung thêm từ dữ liệu chứng từ."""
     st.session_state.temp_cabinet_map = {}
+    max_cols_seen = int(st.session_state.get("cabinet_grid_cols", 2))
+
+    if layout_df is not None and not layout_df.empty:
+        wk = layout_df.copy()
+        wk.columns = [str(c).strip() for c in wk.columns]
+        if "Tủ" in wk.columns:
+            if "Số cột lưới" in wk.columns:
+                cols_num = pd.to_numeric(wk["Số cột lưới"], errors="coerce").dropna()
+                if not cols_num.empty:
+                    max_cols_seen = max(max_cols_seen, int(cols_num.max()))
+
+            for _, r in wk.iterrows():
+                tu = str(r.get("Tủ", "") or "").strip()
+                if not tu or tu.lower() in ("nan", "none") or tu == "Chưa phân tủ":
+                    continue
+                matched_tu = next(
+                    (ex_tu for ex_tu in st.session_state.temp_cabinet_map if _norm_key(ex_tu) == _norm_key(tu)),
+                    None,
+                )
+                if matched_tu is None:
+                    st.session_state.temp_cabinet_map[tu] = []
+                    matched_tu = tu
+
+                ngan = str(r.get("Ngăn", "") or "").strip()
+                if not ngan or ngan.lower() in ("nan", "none") or ngan == "Chưa phân ngăn":
+                    continue
+
+                # Đảm bảo ngăn có thẻ tọa độ (C...-D...) nếu file lưu có cột Cột & Dòng
+                c_ex, d_ex = extract_cd_coords(ngan)
+                if c_ex is None or d_ex is None:
+                    c_val = pd.to_numeric(r.get("Cột", None), errors="coerce")
+                    d_val = pd.to_numeric(r.get("Dòng", None), errors="coerce")
+                    if pd.notna(c_val) and pd.notna(d_val) and int(c_val) >= 1 and int(d_val) >= 1:
+                        ngan = f"{ngan} (C{int(c_val)}-D{int(d_val)})"
+
+                ngan_list = st.session_state.temp_cabinet_map[matched_tu]
+                if not any(_norm_key(x) == _norm_key(ngan) for x in ngan_list):
+                    ngan_list.append(ngan)
+
+    # Bổ sung tủ/ngăn có trên chứng từ nhưng chưa có trong sheet layout
     pairs_df = query_sql(
         """
         SELECT DISTINCT
@@ -263,6 +312,73 @@ def sync_cabinet_map_from_db():
             ngan_list = st.session_state.temp_cabinet_map[matched_tu]
             if not any(_norm_key(x) == _norm_key(ngan) for x in ngan_list):
                 ngan_list.append(ngan)
+
+    st.session_state.cabinet_grid_cols = max(1, min(8, max_cols_seen))
+
+
+@st.cache_data(show_spinner=False)
+def make_template_excel() -> bytes:
+    guide_df = pd.DataFrame(
+        [
+            {
+                "STT": 1,
+                "Số CT": "BC00001/01",
+                "Ngày CT": "01/01/2026",
+                "Loại Chứng từ": "BÁO CÓ NGÂN HÀNG",
+                "Bộ phận": "ND",
+                "Tên Cuốn chứng từ": "Cuốn BÁO CÓ NGÂN HÀNG (01/01/2026 - 31/01/2026)",
+                "Tủ": "Tủ 01",
+                "Ngăn": "Ngăn 1 (C1-D1)",
+            }
+        ]
+    )
+    layout_guide_df = build_layout_df({"Tủ 01": ["Ngăn 1 (C1-D1)"]}, default_cols=2)
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+        guide_df.to_excel(writer, index=False, sheet_name="chung_tu")
+        layout_guide_df.to_excel(writer, index=False, sheet_name="so_do_tu_ngan")
+    return buf.getvalue()
+
+
+def export_data_excel(df: pd.DataFrame, cab_map: dict, default_cols: int = 2) -> bytes:
+    out_df = df.copy()
+    for col in STANDARD_COLS:
+        if col not in out_df.columns:
+            out_df[col] = ""
+    out_df = out_df[STANDARD_COLS]
+
+    layout_df = build_layout_df(cab_map, default_cols=default_cols)
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+        out_df.to_excel(writer, index=False, sheet_name="chung_tu")
+        layout_df.to_excel(writer, index=False, sheet_name="so_do_tu_ngan")
+    return buf.getvalue()
+
+
+def normalize_uploaded_df(raw_df: pd.DataFrame) -> pd.DataFrame:
+    df = raw_df.copy()
+    df.columns = [str(c).strip() for c in df.columns]
+
+    for col in STANDARD_COLS:
+        if col not in df.columns:
+            df[col] = ""
+
+    df["STT"] = pd.to_numeric(df["STT"], errors="coerce")
+    for text_col in ["Số CT", "Loại Chứng từ", "Bộ phận", "Tên Cuốn chứng từ", "Tủ", "Ngăn"]:
+        df[text_col] = df[text_col].fillna("").astype(str).str.strip()
+
+    parsed_dt = pd.to_datetime(df["Ngày CT"], dayfirst=True, errors="coerce")
+    iso_series = parsed_dt.dt.strftime("%Y-%m-%d").fillna("")
+    vn_series = parsed_dt.dt.strftime("%d/%m/%Y")
+
+    raw_str = df["Ngày CT"].fillna("").astype(str).str.strip()
+    df["Ngày CT"] = vn_series.where(iso_series != "", raw_str)
+
+    df.loc[df["Tủ"] == "", "Tủ"] = "Chưa phân tủ"
+    df.loc[df["Ngăn"] == "", "Ngăn"] = "Chưa phân ngăn"
+    df["_iso_date"] = iso_series
+
+    return df[STANDARD_COLS + ["_iso_date"]].reset_index(drop=True)
 
 
 def _apply_df_update(updated_df: pd.DataFrame):
@@ -412,16 +528,6 @@ def delete_drawer(tu_name: str, ngan_name: str) -> tuple[bool, str]:
         df.loc[empty_tu_mask, "Tủ"] = "Chưa phân tủ"
         _apply_df_update(df)
     return True, f"Đã xóa Ngăn '{ngan_clean}' khỏi '{tu_clean}' và chuyển các chứng từ sang 'Chưa phân ngăn'."
-
-
-def get_temp_cabinets() -> list[str]:
-    return list(st.session_state.temp_cabinet_map.keys())
-
-
-def get_temp_drawers(tu_name: str) -> list[str]:
-    if not tu_name or tu_name not in st.session_state.temp_cabinet_map:
-        return []
-    return list(st.session_state.temp_cabinet_map[tu_name])
 
 
 # ==========================================
@@ -744,7 +850,12 @@ with top2:
             norm_df = normalize_uploaded_df(raw)
             st.session_state.voucher_df = norm_df
             sync_vouchers_to_duckdb(norm_df)
-            sync_cabinet_map_from_db()
+
+            layout_raw = None
+            if "so_do_tu_ngan" in xl.sheet_names:
+                layout_raw = read_excel_fast(file_bytes, "so_do_tu_ngan")
+            restore_cabinet_map_from_layout_and_db(layout_raw)
+
             st.session_state.source_filename = uploaded.name
             st.session_state["_loaded_sig"] = file_sig
             st.rerun()
@@ -758,11 +869,14 @@ with top3:
     )
     st.download_button(
         "💾 3. Tải file về lưu PC (.xlsx)",
-        data=export_data_excel(cur_df),
+        data=export_data_excel(
+            cur_df,
+            st.session_state.get("temp_cabinet_map", {}),
+            default_cols=int(st.session_state.get("cabinet_grid_cols", 2)),
+        ),
         file_name=out_name,
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         type="primary",
-        disabled=cur_df.empty,
         use_container_width=True,
     )
 
