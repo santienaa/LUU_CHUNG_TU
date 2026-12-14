@@ -102,7 +102,7 @@ def export_data_excel(df: pd.DataFrame) -> bytes:
 
 
 def normalize_uploaded_df(raw_df: pd.DataFrame) -> pd.DataFrame:
-    """Chuẩn hóa dữ liệu từ file người dùng upload lên bằng vectorization + DuckDB."""
+    """Chuẩn hóa dữ liệu từ file người dùng upload lên."""
     df = raw_df.copy()
     df.columns = [str(c).strip() for c in df.columns]
 
@@ -765,7 +765,7 @@ with tab_edit:
             st.rerun()
 
 # ------------------------------------------
-# TAB 3: ĐẶT TÊN CUỐN, TẠO TỦ – NGĂN RIÊNG & GÁN VỊ TRÍ (DUCKDB)
+# TAB 3: ĐẶT TÊN CUỐN, TẠO TỦ – NGĂN & GÁN VỊ TRÍ
 # ------------------------------------------
 with tab_binders:
     if cur_df.empty:
@@ -867,51 +867,137 @@ with tab_binders:
 
         st.divider()
 
-        # --- PHẦN 2: TẠO TẠM TỦ & NGĂN TRÊN APP (TÁCH RIÊNG) ---
+        # --- PHẦN 2: TẠO TẠM TỦ & NGĂN TRÊN APP (TRÁI CHỌN/XEM - PHẢI NHẬP/TẠO CÙNG HÀNG, ĐÓNG KHUNG) ---
         st.subheader("2. Tạo danh sách Tủ & Ngăn tạm trên app")
         st.caption(
             "Tên Tủ không được trùng nhau. Tên Ngăn thuộc từng Tủ (chỉ kiểm tra không trùng trong cùng 1 Tủ, có thể trùng tên ngăn ở Tủ khác)."
         )
 
+        st.markdown(
+            textwrap.dedent("""
+            <style>
+            .panel-box-cab {
+                border: 1.5px solid #94a3b8;
+                border-radius: 10px;
+                padding: 12px 14px;
+                margin-bottom: 12px;
+                background-color: #f8fafc;
+            }
+            .panel-box-drw {
+                border: 1.5px solid #93c5fd;
+                border-radius: 10px;
+                padding: 12px 14px;
+                margin-bottom: 12px;
+                background-color: #f0f9ff;
+            }
+            .panel-title {
+                font-weight: 700;
+                font-size: 0.98rem;
+                color: #0f172a;
+                margin-bottom: 8px;
+            }
+            .scroll-binder-box {
+                max-height: 250px;
+                overflow-y: auto;
+                overflow-x: auto;
+                border: 1.5px solid #cbd5e1;
+                border-radius: 8px;
+                padding: 8px 10px;
+                background-color: #ffffff;
+            }
+            .picked-binder-row {
+                background-color: #dcfce7;
+                border-left: 4px solid #16a34a;
+                color: #14532d;
+                padding: 6px 10px;
+                margin: 2px 0 6px 0;
+                border-radius: 6px;
+                font-size: 0.9rem;
+                font-weight: 600;
+                white-space: nowrap;
+                display: inline-block;
+                min-width: 100%;
+            }
+            .unpicked-binder-row {
+                background-color: #f8fafc;
+                border-left: 3px solid #cbd5e1;
+                color: #334155;
+                padding: 5px 10px;
+                margin: 2px 0 6px 0;
+                border-radius: 6px;
+                font-size: 0.9rem;
+                white-space: nowrap;
+                display: inline-block;
+                min-width: 100%;
+            }
+            </style>
+            """),
+            unsafe_allow_html=True,
+        )
+
         temp_cabs = get_temp_cabinets()
-        c_create_cab, c_create_drw = st.columns(2)
 
-        with c_create_cab:
-            st.markdown("**Tạo Tủ mới** *(xem các Tủ đã có trong droplist)*")
-            st.selectbox(
-                "Danh sách Tủ đã có:",
+        # Hàng 1: Bên trái chọn/xem Tủ đã có | Bên phải nhập Tủ mới + nút Tạo Tủ
+        cab_left, cab_right = st.columns(2)
+        with cab_left:
+            st.markdown('<div class="panel-box-cab"><div class="panel-title">🚪 Tủ đã có (chọn Tủ để xem Ngăn tương ứng)</div>', unsafe_allow_html=True)
+            selected_cab_for_create = st.selectbox(
+                "Chọn Tủ:",
                 options=temp_cabs if temp_cabs else ["(Chưa có Tủ nào)"],
-                key="view_existing_cabs",
+                key="create_panel_pick_cab",
             )
-            new_cab_name = st.text_input("Nhập tên Tủ mới:", placeholder="Ví dụ: Tủ 02", key="input_new_cab_name")
-            if st.button("➕ Tạo Tủ", key="btn_create_temp_cab"):
-                ok, msg = create_temp_cabinet(new_cab_name)
-                if ok:
-                    st.success(msg)
-                    st.rerun()
-                else:
-                    st.error(msg)
+            st.markdown("</div>", unsafe_allow_html=True)
 
-        with c_create_drw:
-            st.markdown("**Tạo Ngăn mới thuộc Tủ** *(chọn Tủ để xem Ngăn đã có của Tủ đó)*")
-            if not temp_cabs:
-                st.info("Hãy tạo ít nhất 1 Tủ ở bên trái trước.")
-            else:
-                pick_cab_for_new_drw = st.selectbox("Chọn Tủ:", options=temp_cabs, key="pick_cab_for_new_drw")
-                drws_of_picked_cab = get_temp_drawers(pick_cab_for_new_drw)
-                st.selectbox(
-                    f"Ngăn đã có của '{pick_cab_for_new_drw}':",
-                    options=drws_of_picked_cab if drws_of_picked_cab else ["(Tủ này chưa có Ngăn nào)"],
-                    key=f"view_existing_drws_{pick_cab_for_new_drw}",
-                )
-                new_drw_name = st.text_input("Nhập tên Ngăn mới:", placeholder="Ví dụ: Ngăn 1", key="input_new_drw_name")
-                if st.button("➕ Tạo Ngăn", key="btn_create_temp_drw"):
-                    ok, msg = create_temp_drawer(pick_cab_for_new_drw, new_drw_name)
+        with cab_right:
+            st.markdown('<div class="panel-box-cab"><div class="panel-title">➕ Tạo Tủ mới (tên Tủ không trùng)</div>', unsafe_allow_html=True)
+            c_in, c_btn = st.columns([2.2, 1.0])
+            with c_in:
+                new_cab_name = st.text_input("Tên Tủ mới:", placeholder="Ví dụ: Tủ 02", key="input_new_cab_name")
+            with c_btn:
+                st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
+                if st.button("Tạo Tủ", key="btn_create_temp_cab", use_container_width=True):
+                    ok, msg = create_temp_cabinet(new_cab_name)
                     if ok:
                         st.success(msg)
                         st.rerun()
                     else:
                         st.error(msg)
+            st.markdown("</div>", unsafe_allow_html=True)
+
+        # Hàng 2: Bên trái droplist Ngăn đã có của Tủ | Bên phải nhập Ngăn mới + nút Tạo Ngăn
+        drw_left, drw_right = st.columns(2)
+        drws_of_picked_cab = get_temp_drawers(selected_cab_for_create) if temp_cabs else []
+
+        with drw_left:
+            st.markdown(
+                f'<div class="panel-box-drw"><div class="panel-title">🗄️ Ngăn đã có thuộc \'{selected_cab_for_create}\'</div>',
+                unsafe_allow_html=True,
+            )
+            st.selectbox(
+                "Danh sách Ngăn của Tủ đã chọn:",
+                options=drws_of_picked_cab if drws_of_picked_cab else ["(Tủ này chưa có Ngăn nào)"],
+                key=f"view_drws_droplist_{selected_cab_for_create}",
+            )
+            st.markdown("</div>", unsafe_allow_html=True)
+
+        with drw_right:
+            st.markdown(
+                f'<div class="panel-box-drw"><div class="panel-title">➕ Tạo Ngăn mới thuộc \'{selected_cab_for_create}\'</div>',
+                unsafe_allow_html=True,
+            )
+            d_in, d_btn = st.columns([2.2, 1.0])
+            with d_in:
+                new_drw_name = st.text_input("Tên Ngăn mới:", placeholder="Ví dụ: Ngăn 1", key="input_new_drw_name")
+            with d_btn:
+                st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
+                if st.button("Tạo Ngăn", key="btn_create_temp_drw", disabled=(not temp_cabs), use_container_width=True):
+                    ok, msg = create_temp_drawer(selected_cab_for_create, new_drw_name)
+                    if ok:
+                        st.success(msg)
+                        st.rerun()
+                    else:
+                        st.error(msg)
+            st.markdown("</div>", unsafe_allow_html=True)
 
         if temp_cabs:
             summary_items = [
@@ -922,7 +1008,7 @@ with tab_binders:
 
         st.divider()
 
-        # --- PHẦN 3: CHỌN CUỐN (TÔ MÀU DỌC, 1 CHECKBOX CHỌN/BỎ TẤT CẢ) & GÁN VỊ TRÍ ---
+        # --- PHẦN 3: KHUNG CHỌN CUỐN BÊN TRÁI (CÓ LỌC + SCROLL DỌC/NGANG) & KHUNG GÁN TỦ-NGĂN BÊN PHẢI ---
         st.subheader("3. Gán Tủ – Ngăn cho 1 hoặc nhiều cuốn chứng từ")
 
         cuon_summary = run_duckdb_query(
@@ -930,12 +1016,13 @@ with tab_binders:
             """
             SELECT
                 TRIM("Tên Cuốn chứng từ") AS "Tên Cuốn chứng từ",
+                TRIM(COALESCE("Loại Chứng từ", '')) AS "Loại Chứng từ",
                 COUNT(DISTINCT "Số CT") AS so_ct_n,
                 STRING_AGG(DISTINCT COALESCE("Tủ", 'Chưa phân tủ'), ', ' ORDER BY COALESCE("Tủ", 'Chưa phân tủ')) AS tu_hien_tai,
                 STRING_AGG(DISTINCT COALESCE("Ngăn", 'Chưa phân ngăn'), ', ' ORDER BY COALESCE("Ngăn", 'Chưa phân ngăn')) AS ngan_hien_tai
             FROM vouchers
             WHERE TRIM(COALESCE("Tên Cuốn chứng từ", '')) <> ''
-            GROUP BY 1
+            GROUP BY 1, 2
             ORDER BY 1
             """,
         ).reset_index(drop=True)
@@ -943,86 +1030,86 @@ with tab_binders:
         if cuon_summary.empty:
             st.info("Chưa có cuốn nào được đặt tên. Hãy dùng nút **Tự động đặt tên cuốn** ở mục 1.")
         else:
-            st.markdown(
-                textwrap.dedent("""
-                <style>
-                .picked-binder-row {
-                    background-color: #dcfce7;
-                    border-left: 4px solid #16a34a;
-                    color: #14532d;
-                    padding: 6px 10px;
-                    margin: 2px 0 6px 0;
-                    border-radius: 6px;
-                    font-size: 0.9rem;
-                    font-weight: 600;
-                }
-                .unpicked-binder-row {
-                    background-color: #f8fafc;
-                    border-left: 3px solid #cbd5e1;
-                    color: #334155;
-                    padding: 5px 10px;
-                    margin: 2px 0 6px 0;
-                    border-radius: 6px;
-                    font-size: 0.9rem;
-                }
-                </style>
-                """),
-                unsafe_allow_html=True,
-            )
+            col_pick_left, col_assign_right = st.columns([1.45, 1.0])
 
-            st.markdown("**Danh sách cuốn (tick 1 hoặc nhiều cuốn theo chiều dọc — cuốn được chọn sẽ tô màu xanh nổi bật):**")
+            with col_pick_left:
+                st.markdown("**Danh sách cuốn (bên trái — lọc nhanh, cuộn dọc/ngang, tick chọn tô màu xanh)**")
+                flt_q_col, flt_t_col = st.columns([1.3, 1.0])
+                with flt_q_col:
+                    cuon_search_txt = st.text_input("Tìm tên cuốn:", placeholder="Gõ tên cuốn để lọc...", key="binder_filter_txt")
+                with flt_t_col:
+                    tu_filter_opts = ["Tất cả Tủ"] + (temp_cabs if temp_cabs else ["Chưa phân tủ"])
+                    cuon_filter_tu = st.selectbox("Lọc theo Tủ hiện tại:", options=tu_filter_opts, key="binder_filter_tu")
 
-            total_cuon = len(cuon_summary)
-            cur_checked_count = sum(1 for i in range(total_cuon) if bool(st.session_state.get(f"chk_cuon_{i}", False)))
-            all_currently_selected = (total_cuon > 0 and cur_checked_count == total_cuon)
-
-            def _on_toggle_select_all():
-                new_state = bool(st.session_state.get("toggle_select_all_cuon", False))
-                for i in range(total_cuon):
-                    st.session_state[f"chk_cuon_{i}"] = new_state
-
-            st.checkbox(
-                "Chọn tất cả cuốn",
-                value=all_currently_selected,
-                key="toggle_select_all_cuon",
-                on_change=_on_toggle_select_all,
-            )
-
-            selected_cuon_names: list[str] = []
-            with st.container(height=250):
+                visible_indices = []
+                q_low = (cuon_search_txt or "").strip().lower()
                 for idx, r in cuon_summary.iterrows():
-                    c_name = r["Tên Cuốn chứng từ"]
-                    chk_key = f"chk_cuon_{idx}"
-                    is_checked = bool(st.session_state.get(chk_key, False))
+                    c_name_low = str(r["Tên Cuốn chứng từ"]).lower()
+                    tu_cur_str = str(r["tu_hien_tai"])
+                    match_txt = (not q_low) or (q_low in c_name_low)
+                    match_tu = (cuon_filter_tu == "Tất cả Tủ") or (cuon_filter_tu in tu_cur_str)
+                    if match_txt and match_tu:
+                        visible_indices.append(idx)
 
-                    col_chk, col_lbl = st.columns([0.06, 0.94])
-                    with col_chk:
-                        checked_val = st.checkbox(
-                            f"Chọn {c_name}",
-                            value=is_checked,
-                            key=chk_key,
-                            label_visibility="collapsed",
-                        )
-                    with col_lbl:
-                        row_cls = "picked-binder-row" if checked_val else "unpicked-binder-row"
-                        icon = "✅ " if checked_val else ""
-                        st.markdown(
-                            f'<div class="{row_cls}">{icon}{c_name} '
-                            f'<span style="font-weight:400;font-size:0.82rem;">'
-                            f'— Hiện tại: {r["tu_hien_tai"]} / {r["ngan_hien_tai"]} ({int(r["so_ct_n"])} Số CT)</span></div>',
-                            unsafe_allow_html=True,
-                        )
-                    if checked_val:
-                        selected_cuon_names.append(c_name)
+                all_vis_checked = (
+                    len(visible_indices) > 0
+                    and all(bool(st.session_state.get(f"chk_cuon_{i}", False)) for i in visible_indices)
+                )
 
-            if not temp_cabs:
-                st.warning("Chưa có Tủ nào trong danh sách tạm. Hãy tạo Tủ ở mục 2 phía trên.")
-            else:
-                g_cab_col, g_drw_col = st.columns(2)
-                with g_cab_col:
+                def _on_toggle_visible_all():
+                    target_val = bool(st.session_state.get("toggle_select_all_cuon", False))
+                    for i in visible_indices:
+                        st.session_state[f"chk_cuon_{i}"] = target_val
+
+                st.checkbox(
+                    f"Chọn tất cả cuốn đang hiển thị ({len(visible_indices)} cuốn)",
+                    value=all_vis_checked,
+                    key="toggle_select_all_cuon",
+                    on_change=_on_toggle_visible_all,
+                )
+
+                with st.container(height=270):
+                    st.markdown('<div class="scroll-binder-box">', unsafe_allow_html=True)
+                    if not visible_indices:
+                        st.caption("Không có cuốn nào khớp bộ lọc hiện tại.")
+                    for idx in visible_indices:
+                        r = cuon_summary.iloc[idx]
+                        c_name = r["Tên Cuốn chứng từ"]
+                        chk_key = f"chk_cuon_{idx}"
+                        is_checked = bool(st.session_state.get(chk_key, False))
+
+                        row_c1, row_c2 = st.columns([0.08, 0.92])
+                        with row_c1:
+                            checked_val = st.checkbox(
+                                f"Chọn {c_name}",
+                                value=is_checked,
+                                key=chk_key,
+                                label_visibility="collapsed",
+                            )
+                        with row_c2:
+                            row_cls = "picked-binder-row" if checked_val else "unpicked-binder-row"
+                            icon = "✅ " if checked_val else ""
+                            st.markdown(
+                                f'<div class="{row_cls}">{icon}{c_name} '
+                                f'<span style="font-weight:400;font-size:0.82rem;">'
+                                f'— Hiện tại: {r["tu_hien_tai"]} / {r["ngan_hien_tai"]} ({int(r["so_ct_n"])} Số CT)</span></div>',
+                                unsafe_allow_html=True,
+                            )
+                    st.markdown("</div>", unsafe_allow_html=True)
+
+            selected_cuon_names = [
+                cuon_summary.iloc[i]["Tên Cuốn chứng từ"]
+                for i in range(len(cuon_summary))
+                if bool(st.session_state.get(f"chk_cuon_{i}", False))
+            ]
+
+            with col_assign_right:
+                st.markdown("**Chọn Tủ & Ngăn đích (bên phải tương ứng)**")
+                if not temp_cabs:
+                    st.warning("Chưa có Tủ nào trong danh sách tạm. Hãy tạo Tủ ở mục 2 phía trên.")
+                else:
                     sel_assign_cab = st.selectbox("Chọn Tủ:", options=temp_cabs, key="assign_pick_cab")
-                drws_of_assign_cab = get_temp_drawers(sel_assign_cab)
-                with g_drw_col:
+                    drws_of_assign_cab = get_temp_drawers(sel_assign_cab)
                     sel_assign_drw = st.selectbox(
                         f"Chọn Ngăn (thuộc {sel_assign_cab}):",
                         options=drws_of_assign_cab if drws_of_assign_cab else ["(Chưa có Ngăn nào)"],
@@ -1030,51 +1117,53 @@ with tab_binders:
                         key=f"assign_pick_drw_{sel_assign_cab}",
                     )
 
-                st.info(
-                    f"📍 **Vị trí đích:** **{sel_assign_cab}** ➔ **{sel_assign_drw if drws_of_assign_cab else '(chưa có ngăn)'}**  |  "
-                    f"**Số cuốn đã chọn:** **{len(selected_cuon_names)}** cuốn"
-                )
+                    st.info(
+                        f"📍 **Vị trí đích:** **{sel_assign_cab}** ➔ **{sel_assign_drw if drws_of_assign_cab else '(chưa có ngăn)'}**\n\n"
+                        f"📘 **Số cuốn đã chọn:** **{len(selected_cuon_names)}** cuốn"
+                    )
 
-                if st.button("✅ Xác nhận gán Tủ – Ngăn", type="primary"):
-                    if not selected_cuon_names:
-                        st.error("Vui lòng tick chọn ít nhất **1 cuốn chứng từ**.")
-                    elif not drws_of_assign_cab:
-                        st.error(f"'{sel_assign_cab}' chưa có Ngăn nào. Hãy tạo Ngăn ở mục 2 trước.")
-                    else:
-                        con = duckdb.connect(database=":memory:")
-                        try:
-                            con.register("vouchers", cur_df)
-                            con.register("selected_binders", pd.DataFrame({"c_name": selected_cuon_names}))
-                            updated_df = con.execute(
-                                """
-                                SELECT
-                                    v."STT",
-                                    v."Số CT",
-                                    v."Ngày CT",
-                                    v."Loại Chứng từ",
-                                    v."Bộ phận",
-                                    v."Tên Cuốn chứng từ",
-                                    CASE WHEN sb.c_name IS NOT NULL THEN ? ELSE v."Tủ" END AS "Tủ",
-                                    CASE WHEN sb.c_name IS NOT NULL THEN ? ELSE v."Ngăn" END AS "Ngăn",
-                                    v."_iso_date"
-                                FROM vouchers v
-                                LEFT JOIN selected_binders sb
-                                    ON TRIM(COALESCE(v."Tên Cuốn chứng từ", '')) = sb.c_name
-                                """,
-                                [sel_assign_cab, sel_assign_drw],
-                            ).df()
-                        finally:
-                            con.close()
+                    if st.button("✅ Xác nhận gán Tủ – Ngăn", type="primary", use_container_width=True):
+                        if not selected_cuon_names:
+                            st.error("Vui lòng tick chọn ít nhất **1 cuốn chứng từ** bên khung trái.")
+                        elif not drws_of_assign_cab:
+                            st.error(f"'{sel_assign_cab}' chưa có Ngăn nào. Hãy tạo Ngăn ở mục 2 trước.")
+                        else:
+                            con = duckdb.connect(database=":memory:")
+                            try:
+                                con.register("vouchers", cur_df)
+                                con.register("selected_binders", pd.DataFrame({"c_name": selected_cuon_names}))
+                                updated_df = con.execute(
+                                    """
+                                    SELECT
+                                        v."STT",
+                                        v."Số CT",
+                                        v."Ngày CT",
+                                        v."Loại Chứng từ",
+                                        v."Bộ phận",
+                                        v."Tên Cuốn chứng từ",
+                                        CASE WHEN sb.c_name IS NOT NULL THEN ? ELSE v."Tủ" END AS "Tủ",
+                                        CASE WHEN sb.c_name IS NOT NULL THEN ? ELSE v."Ngăn" END AS "Ngăn",
+                                        v."_iso_date"
+                                    FROM vouchers v
+                                    LEFT JOIN selected_binders sb
+                                        ON TRIM(COALESCE(v."Tên Cuốn chứng từ", '')) = sb.c_name
+                                    """,
+                                    [sel_assign_cab, sel_assign_drw],
+                                ).df()
+                            finally:
+                                con.close()
 
-                        st.session_state.voucher_df = updated_df[STANDARD_COLS + ["_iso_date"]].reset_index(drop=True)
-                        st.success(
-                            f"Đã xác nhận gán **{len(selected_cuon_names)}** cuốn "
-                            f"vào **{sel_assign_cab} ➔ {sel_assign_drw}** bằng DuckDB!"
-                        )
-                        st.rerun()
+                            st.session_state.voucher_df = updated_df[STANDARD_COLS + ["_iso_date"]].reset_index(drop=True)
+                            st.success(
+                                f"Đã gán **{len(selected_cuon_names)}** cuốn vào **{sel_assign_cab} ➔ {sel_assign_drw}**!"
+                            )
+                            st.rerun()
 
         st.divider()
+
+        # --- PHẦN 4: TỔNG HỢP CUỐN + DROPLIST LỌC TỦ & NGĂN TƯƠNG ỨNG ---
         st.subheader("Tổng hợp các Cuốn đang có trong dữ liệu")
+
         sum_b = run_duckdb_query(
             cur_df,
             """
@@ -1092,13 +1181,38 @@ with tab_binders:
                 COUNT(*) AS "Số dòng"
             FROM vouchers
             GROUP BY 1, 2, 5, 6
-            ORDER BY 1, 2, 5, 6
+            ORDER BY 5, 6, 1, 2
             """,
         )
         sum_b["Từ ngày"] = sum_b["min_iso"].apply(fmt_vn_date)
         sum_b["Đến ngày"] = sum_b["max_iso"].apply(fmt_vn_date)
+
+        flt_sum1, flt_sum2, _ = st.columns([1.4, 1.4, 2.2])
+        sum_cab_opts = ["Tất cả Tủ"] + sorted(sum_b["Tủ"].dropna().unique().tolist())
+        with flt_sum1:
+            sum_sel_cab = st.selectbox("Chọn Tủ:", options=sum_cab_opts, key="sum_filter_cab")
+
+        if sum_sel_cab == "Tất cả Tủ":
+            sum_drw_pool = sorted(sum_b["Ngăn"].dropna().unique().tolist())
+        else:
+            sum_drw_pool = sorted(sum_b[sum_b["Tủ"] == sum_sel_cab]["Ngăn"].dropna().unique().tolist())
+        sum_drw_opts = ["Tất cả Ngăn"] + sum_drw_pool
+
+        with flt_sum2:
+            sum_sel_drw = st.selectbox(
+                "Chọn Ngăn (tương ứng):",
+                options=sum_drw_opts,
+                key=f"sum_filter_drw_{sum_sel_cab}",
+            )
+
+        filtered_sum_b = sum_b.copy()
+        if sum_sel_cab != "Tất cả Tủ":
+            filtered_sum_b = filtered_sum_b[filtered_sum_b["Tủ"] == sum_sel_cab]
+        if sum_sel_drw != "Tất cả Ngăn":
+            filtered_sum_b = filtered_sum_b[filtered_sum_b["Ngăn"] == sum_sel_drw]
+
         st.dataframe(
-            sum_b[["Tên Cuốn chứng từ", "Loại Chứng từ", "Từ ngày", "Đến ngày", "Tủ", "Ngăn", "Số lượng Số CT", "Số dòng"]],
+            filtered_sum_b[["Tên Cuốn chứng từ", "Loại Chứng từ", "Từ ngày", "Đến ngày", "Tủ", "Ngăn", "Số lượng Số CT", "Số dòng"]],
             use_container_width=True,
             hide_index=True,
         )
