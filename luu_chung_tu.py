@@ -175,7 +175,7 @@ def normalize_uploaded_df(raw_df: pd.DataFrame) -> pd.DataFrame:
 
 
 # ==========================================
-# 2. TRẠNG THÁI PHIÊN & DANH SÁCH TỦ - NGĂN TẠM
+# 2. TRẠNG THÁI PHIÊN & QUẢN LÝ TỦ - NGĂN
 # ==========================================
 if "voucher_df" not in st.session_state:
     st.session_state.voucher_df = pd.DataFrame(columns=STANDARD_COLS + ["_iso_date"])
@@ -186,6 +186,9 @@ if "source_filename" not in st.session_state:
 
 if "temp_cabinet_map" not in st.session_state:
     st.session_state.temp_cabinet_map = {}
+
+if "cabinet_grid_cols" not in st.session_state:
+    st.session_state.cabinet_grid_cols = 2
 
 
 def _norm_key(s: str) -> str:
@@ -224,36 +227,159 @@ def sync_cabinet_map_from_db():
                 ngan_list.append(ngan)
 
 
-def create_temp_cabinet(tu_name: str) -> tuple[bool, str]:
-    clean = " ".join((tu_name or "").strip().split())
-    if not clean:
+def _update_vouchers_position(cond_sql: str, cond_params: list, new_tu: str | None = None, new_ngan: str | None = None):
+    """Cập nhật Tủ / Ngăn cho các dòng chứng từ thỏa mãn điều kiện."""
+    con = get_db_conn()
+    tu_expr = "?" if new_tu is not None else 'v."Tủ"'
+    ngan_expr = "?" if new_ngan is not None else 'v."Ngăn"'
+
+    params: list = []
+    if new_tu is not None:
+        params.append(new_tu)
+    if new_ngan is not None:
+        params.append(new_ngan)
+    params.extend(cond_params)
+
+    updated = con.execute(
+        f"""
+        SELECT
+            v."STT",
+            v."Số CT",
+            v."Ngày CT",
+            v."Loại Chứng từ",
+            v."Bộ phận",
+            v."Tên Cuốn chứng từ",
+            CASE WHEN ({cond_sql}) THEN {tu_expr} ELSE v."Tủ" END AS "Tủ",
+            CASE WHEN ({cond_sql}) THEN {ngan_expr} ELSE v."Ngăn" END AS "Ngăn",
+            v."_iso_date"
+        FROM vouchers v
+        """,
+        params,
+    ).df()
+    clean_u = updated[STANDARD_COLS + ["_iso_date"]].reset_index(drop=True)
+    st.session_state.voucher_df = clean_u
+    sync_vouchers_to_duckdb(clean_u)
+
+
+def create_cabinet_with_drawers(tu_name: str, num_drawers: int, num_cols: int = 2) -> tuple[bool, str]:
+    """Tạo Tủ mới và tự sinh số lượng ngăn theo bố trí cột trước, dòng sau (1->C1D1, 2->C1D2, 3->C2D1...)."""
+    clean_tu = " ".join((tu_name or "").strip().split())
+    if not clean_tu:
         return False, "Vui lòng nhập tên Tủ."
-    if clean == "Chưa phân tủ":
+    if clean_tu == "Chưa phân tủ":
         return False, "Tên Tủ không hợp lệ."
     for existing_tu in st.session_state.temp_cabinet_map:
-        if _norm_key(existing_tu) == _norm_key(clean):
+        if _norm_key(existing_tu) == _norm_key(clean_tu):
             return False, f"Tên Tủ '{existing_tu}' đã tồn tại (không được trùng tên Tủ)."
-    st.session_state.temp_cabinet_map[clean] = []
-    return True, f"Đã tạo tạm Tủ '{clean}' trên app."
+
+    n_drw = max(0, int(num_drawers))
+    n_col = max(1, int(num_cols))
+    n_row = max(1, math.ceil(n_drw / n_col)) if n_drw > 0 else 0
+
+    created_drawers: list[str] = []
+    for idx in range(n_drw):
+        c_idx = idx // n_row
+        r_idx = idx % n_row
+        created_drawers.append(f"Ngăn {idx + 1} (C{c_idx + 1}-D{r_idx + 1})")
+
+    st.session_state.temp_cabinet_map[clean_tu] = created_drawers
+    st.session_state.cabinet_grid_cols = n_col
+    return True, f"Đã tạo Tủ '{clean_tu}' với {n_drw} ngăn ({n_col} cột)."
 
 
-def create_temp_drawer(tu_name: str, ngan_name: str) -> tuple[bool, str]:
+def add_single_drawer(tu_name: str, ngan_name: str) -> tuple[bool, str]:
     tu_clean = (tu_name or "").strip()
     ngan_clean = " ".join((ngan_name or "").strip().split())
     if not tu_clean or tu_clean not in st.session_state.temp_cabinet_map:
-        return False, "Vui lòng chọn Tủ hợp lệ trước khi tạo Ngăn."
-    if not ngan_clean:
-        return False, "Vui lòng nhập tên Ngăn."
-    if ngan_clean == "Chưa phân ngăn":
+        return False, "Vui lòng chọn Tủ hợp lệ trước khi thêm Ngăn."
+    if not ngan_clean or ngan_clean == "Chưa phân ngăn":
         return False, "Tên Ngăn không hợp lệ."
 
     ngan_list = st.session_state.temp_cabinet_map[tu_clean]
-    for existing_ngan in ngan_list:
-        if _norm_key(existing_ngan) == _norm_key(ngan_clean):
-            return False, f"Ngăn '{existing_ngan}' đã tồn tại trong '{tu_clean}' (các ngăn cùng 1 tủ không được trùng nhau)."
+    if any(_norm_key(x) == _norm_key(ngan_clean) for x in ngan_list):
+        return False, f"Ngăn '{ngan_clean}' đã tồn tại trong '{tu_clean}' (các ngăn cùng 1 tủ không được trùng nhau)."
 
     ngan_list.append(ngan_clean)
-    return True, f"Đã tạo tạm Ngăn '{ngan_clean}' thuộc '{tu_clean}' trên app."
+    return True, f"Đã thêm Ngăn '{ngan_clean}' vào '{tu_clean}'."
+
+
+def rename_cabinet(old_tu: str, new_tu: str) -> tuple[bool, str]:
+    old_clean = (old_tu or "").strip()
+    new_clean = " ".join((new_tu or "").strip().split())
+    if not old_clean or old_clean not in st.session_state.temp_cabinet_map:
+        return False, "Tủ cần đổi tên không tồn tại."
+    if not new_clean or new_clean == "Chưa phân tủ":
+        return False, "Tên Tủ mới không hợp lệ."
+    for existing_tu in st.session_state.temp_cabinet_map:
+        if existing_tu != old_clean and _norm_key(existing_tu) == _norm_key(new_clean):
+            return False, f"Tên Tủ '{new_clean}' đã tồn tại."
+
+    new_map = {}
+    for k, v in st.session_state.temp_cabinet_map.items():
+        new_map[new_clean if k == old_clean else k] = v
+    st.session_state.temp_cabinet_map = new_map
+
+    _update_vouchers_position(
+        'TRIM(COALESCE(v."Tủ", \'\')) = ?',
+        [old_clean],
+        new_tu=new_clean,
+    )
+    return True, f"Đã đổi tên Tủ '{old_clean}' ➔ '{new_clean}'."
+
+
+def delete_cabinet(tu_name: str) -> tuple[bool, str]:
+    tu_clean = (tu_name or "").strip()
+    if not tu_clean or tu_clean not in st.session_state.temp_cabinet_map:
+        return False, "Tủ cần xóa không tồn tại."
+    del st.session_state.temp_cabinet_map[tu_clean]
+    _update_vouchers_position(
+        'TRIM(COALESCE(v."Tủ", \'\')) = ?',
+        [tu_clean],
+        new_tu="Chưa phân tủ",
+        new_ngan="Chưa phân ngăn",
+    )
+    return True, f"Đã xóa Tủ '{tu_clean}'."
+
+
+def rename_drawer(tu_name: str, old_ngan: str, new_ngan: str) -> tuple[bool, str]:
+    tu_clean = (tu_name or "").strip()
+    old_clean = (old_ngan or "").strip()
+    new_clean = " ".join((new_ngan or "").strip().split())
+    if not tu_clean or tu_clean not in st.session_state.temp_cabinet_map:
+        return False, "Tủ không tồn tại."
+    ngan_list = st.session_state.temp_cabinet_map[tu_clean]
+    if old_clean not in ngan_list:
+        return False, "Ngăn cần đổi tên không tồn tại trong Tủ này."
+    if not new_clean or new_clean == "Chưa phân ngăn":
+        return False, "Tên Ngăn mới không hợp lệ."
+    for item in ngan_list:
+        if item != old_clean and _norm_key(item) == _norm_key(new_clean):
+            return False, f"Ngăn '{new_clean}' đã tồn tại trong '{tu_clean}'."
+
+    st.session_state.temp_cabinet_map[tu_clean] = [new_clean if x == old_clean else x for x in ngan_list]
+    _update_vouchers_position(
+        'TRIM(COALESCE(v."Tủ", \'\')) = ? AND TRIM(COALESCE(v."Ngăn", \'\')) = ?',
+        [tu_clean, old_clean],
+        new_ngan=new_clean,
+    )
+    return True, f"Đã đổi tên Ngăn '{old_clean}' ➔ '{new_clean}'."
+
+
+def delete_drawer(tu_name: str, ngan_name: str) -> tuple[bool, str]:
+    tu_clean = (tu_name or "").strip()
+    ngan_clean = (ngan_name or "").strip()
+    if not tu_clean or tu_clean not in st.session_state.temp_cabinet_map:
+        return False, "Tủ không tồn tại."
+    ngan_list = st.session_state.temp_cabinet_map[tu_clean]
+    if ngan_clean not in ngan_list:
+        return False, "Ngăn cần xóa không tồn tại trong Tủ này."
+    st.session_state.temp_cabinet_map[tu_clean] = [x for x in ngan_list if x != ngan_clean]
+    _update_vouchers_position(
+        'TRIM(COALESCE(v."Tủ", \'\')) = ? AND TRIM(COALESCE(v."Ngăn", \'\')) = ?',
+        [tu_clean, ngan_clean],
+        new_ngan="Chưa phân ngăn",
+    )
+    return True, f"Đã xóa Ngăn '{ngan_clean}' khỏi '{tu_clean}'."
 
 
 def get_temp_cabinets() -> list[str]:
@@ -267,7 +393,7 @@ def get_temp_drawers(tu_name: str) -> list[str]:
 
 
 # ==========================================
-# 3. LỌC & MÔ PHỎNG TRỰC QUAN BẰNG DUCKDB
+# 3. LỌC & MÔ PHỎNG TRỰC QUAN KIỂU BẢNG / LƯỚI
 # ==========================================
 def filter_by_columns_duckdb(
     so_ct_q: str,
@@ -345,6 +471,7 @@ def render_visual_map(
     only_active_cab: bool = False,
     only_active_drw: bool = False,
     matched_pairs: set[tuple[str, str]] | None = None,
+    num_cols_grid: int | None = None,
 ):
     agg_map = query_sql(
         """
@@ -362,10 +489,6 @@ def render_visual_map(
         ORDER BY 1, 2, 3
         """
     )
-
-    if agg_map.empty:
-        st.info("Chưa có dữ liệu vị trí Tủ – Ngăn để mô phỏng.")
-        return
 
     st.markdown(
         textwrap.dedent("""
@@ -386,42 +509,47 @@ def render_visual_map(
             box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.2);
         }
         .cab-title {
-            font-size: 1.05rem;
+            font-size: 1.08rem;
             font-weight: 700;
             color: #0f172a;
             margin-bottom: 10px;
+            text-align: center;
+            padding-bottom: 6px;
+            border-bottom: 1.5px solid #cbd5e1;
+        }
+        .drawer-table-grid {
+            display: grid;
+            gap: 8px;
         }
         .drawer-card {
-            border: 1.5px solid #cbd5e1;
-            border-radius: 9px;
-            padding: 10px 12px;
-            margin-bottom: 8px;
-            background-color: #ffffff;
+            border: 1.5px solid #94a3b8;
+            border-radius: 8px;
+            padding: 9px 11px;
+            background-color: #e2e8f0;
         }
         .drawer-card-active {
             border: 2.5px solid #dc2626;
-            border-radius: 9px;
-            padding: 10px 12px;
-            margin-bottom: 8px;
+            border-radius: 8px;
+            padding: 9px 11px;
             background-color: #fef2f2;
             box-shadow: 0 4px 12px rgba(220, 38, 38, 0.16);
         }
         .binder-pill {
             display: inline-block;
-            padding: 3px 8px;
+            padding: 2px 7px;
             margin: 3px 4px 0 0;
             border-radius: 6px;
-            font-size: 0.82rem;
-            background-color: #e2e8f0;
+            font-size: 0.8rem;
+            background-color: #ffffff;
             color: #1e293b;
             font-weight: 500;
         }
         .binder-pill-active {
             display: inline-block;
-            padding: 3px 8px;
+            padding: 2px 7px;
             margin: 3px 4px 0 0;
             border-radius: 6px;
-            font-size: 0.82rem;
+            font-size: 0.8rem;
             background-color: #fee2e2;
             color: #991b1b;
             border: 1px solid #ef4444;
@@ -430,75 +558,100 @@ def render_visual_map(
         .badge-hit {
             background-color: #dc2626;
             color: #ffffff;
-            padding: 2px 7px;
+            padding: 2px 6px;
             border-radius: 999px;
-            font-size: 0.74rem;
+            font-size: 0.7rem;
             font-weight: 700;
-            margin-left: 6px;
+            margin-left: 5px;
         }
         </style>
         """),
         unsafe_allow_html=True,
     )
 
-    cabs = sorted(agg_map["tu"].unique().tolist())
+    cabs_db = set(agg_map["tu"].unique().tolist()) if not agg_map.empty else set()
+    cabs_cfg = set(get_temp_cabinets())
+    cabs = sorted(cabs_db | cabs_cfg)
+
     if only_active_cab and active_cab:
         cabs = [c for c in cabs if c == active_cab]
 
     if not cabs:
+        st.info("Chưa có dữ liệu vị trí Tủ – Ngăn để mô phỏng.")
         return
 
-    cols = st.columns(min(3, len(cabs)))
+    n_cols_ui = max(1, int(num_cols_grid or st.session_state.get("cabinet_grid_cols", 2)))
+    outer_cols = st.columns(min(2, len(cabs)))
+
     for idx, cab_name in enumerate(cabs):
-        cab_sub = agg_map[agg_map["tu"] == cab_name]
+        cab_sub = agg_map[agg_map["tu"] == cab_name] if not agg_map.empty else pd.DataFrame()
         is_cab_hit = active_cab is not None and cab_name == active_cab
         box_cls = "cab-box-active" if is_cab_hit else "cab-box"
 
-        drw_names = sorted(cab_sub["ngan"].unique().tolist())
+        cfg_drws = get_temp_drawers(cab_name)
+        db_drws = sorted(cab_sub["ngan"].unique().tolist()) if not cab_sub.empty else []
+
+        ordered_drws: list[str] = []
+        for d in cfg_drws:
+            if d not in ordered_drws:
+                ordered_drws.append(d)
+        for d in db_drws:
+            if d not in ordered_drws:
+                ordered_drws.append(d)
+
         if only_active_drw and (active_drw is not None or matched_pairs):
             filtered_drws = []
-            for d_name in drw_names:
+            for d_name in ordered_drws:
                 in_selected = is_cab_hit and active_drw is not None and d_name == active_drw
                 in_matched = matched_pairs is not None and (cab_name, d_name) in matched_pairs
                 if in_selected or in_matched:
                     filtered_drws.append(d_name)
-            drw_names = filtered_drws
+            ordered_drws = filtered_drws
 
-        drawers_html = []
-        for drw_name in drw_names:
-            drw_sub = cab_sub[cab_sub["ngan"] == drw_name]
+        if only_active_drw and not ordered_drws:
+            continue
+
+        n_d = len(ordered_drws)
+        n_rows_grid = max(1, math.ceil(n_d / n_cols_ui)) if n_d > 0 else 1
+
+        cells_html = []
+        for d_idx, drw_name in enumerate(ordered_drws):
+            c_pos = (d_idx // n_rows_grid) + 1
+            r_pos = (d_idx % n_rows_grid) + 1
+            drw_sub = cab_sub[cab_sub["ngan"] == drw_name] if not cab_sub.empty else pd.DataFrame()
             is_drw_hit = is_cab_hit and active_drw is not None and drw_name == active_drw
             drw_cls = "drawer-card-active" if is_drw_hit else "drawer-card"
             hit_badge = '<span class="badge-hit">VỊ TRÍ CHỨNG TỪ</span>' if is_drw_hit else ""
 
             pills = []
-            for _, b_row in drw_sub.iterrows():
-                b_name = b_row["binder_show"]
-                is_b_hit = is_drw_hit and active_binder is not None and b_name == active_binder
-                p_cls = "binder-pill-active" if is_b_hit else "binder-pill"
-                mark = "📍 " if is_b_hit else "📘 "
-                pills.append(
-                    f'<span class="{p_cls}">{mark}{b_name} ({int(b_row["so_ct_n"])} Số CT)</span>'
-                )
+            if not drw_sub.empty:
+                for _, b_row in drw_sub.iterrows():
+                    b_name = b_row["binder_show"]
+                    is_b_hit = is_drw_hit and active_binder is not None and b_name == active_binder
+                    p_cls = "binder-pill-active" if is_b_hit else "binder-pill"
+                    mark = "📍 " if is_b_hit else "📘 "
+                    pills.append(
+                        f'<span class="{p_cls}">{mark}{b_name} ({int(b_row["so_ct_n"])} Số CT)</span>'
+                    )
+            else:
+                pills.append('<span class="binder-pill" style="color:#64748b;">(Trống)</span>')
 
-            drawer_block = (
-                f'<div class="{drw_cls}">'
-                f'<div style="font-weight:700;color:#1e293b;">🗄️ {drw_name}{hit_badge}</div>'
+            cells_html.append(
+                f'<div class="{drw_cls}" style="grid-column:{c_pos};grid-row:{r_pos};">'
+                f'<div style="font-weight:700;color:#0f172a;">🗄️ {drw_name}{hit_badge}</div>'
                 f'<div style="margin-top:6px;">{"".join(pills)}</div>'
                 f"</div>"
             )
-            drawers_html.append(drawer_block)
-
-        if only_active_drw and not drawers_html:
-            continue
 
         cab_html = (
             f'<div class="{box_cls}">'
             f'<div class="cab-title">🚪 {cab_name}</div>'
-            f'{"".join(drawers_html)}'
+            f'<div class="drawer-table-grid" style="grid-template-columns:repeat({n_cols_ui}, minmax(0, 1fr));">'
+            f'{"".join(cells_html)}'
+            f"</div>"
             f"</div>"
         )
-        with cols[idx % len(cols)]:
+        with outer_cols[idx % len(outer_cols)]:
             st.markdown(cab_html, unsafe_allow_html=True)
 
 
@@ -616,13 +769,25 @@ with tab_search:
     with f4:
         f_cuon = st.selectbox("Tên Cuốn chứng từ", options=cuon_options, index=0)
 
-    o1, o2, o3, _ = st.columns([1.2, 1.3, 1.2, 1.3])
+    o1, o2, o3, o4 = st.columns([1.15, 1.25, 1.15, 1.45])
     with o1:
         only_cab = st.checkbox("Chỉ hiện Tủ chứa kết quả", value=True)
     with o2:
         only_drw = st.checkbox("Chỉ hiện Ngăn chứa kết quả", value=False)
     with o3:
         show_all = st.checkbox("Hiện toàn bộ sơ đồ", value=False)
+    with o4:
+        grid_cols_sel = int(
+            st.number_input(
+                "Số cột ngăn / tủ:",
+                min_value=1,
+                max_value=6,
+                value=int(st.session_state.get("cabinet_grid_cols", 2)),
+                step=1,
+                key="search_grid_cols",
+            )
+        )
+        st.session_state.cabinet_grid_cols = grid_cols_sel
 
     hit_df, has_filter, date_err = filter_by_columns_duckdb(f_so_ct, f_loai_ct, f_tu_ngay, f_den_ngay, f_cuon)
 
@@ -632,7 +797,7 @@ with tab_search:
         if hit_df.empty:
             st.warning("Không tìm thấy chứng từ nào khớp với điều kiện lọc hiện tại.")
             if show_all:
-                render_visual_map()
+                render_visual_map(num_cols_grid=grid_cols_sel)
         else:
             n_rows_hit = len(hit_df)
             n_ct_hit = hit_df["Số CT"].nunique()
@@ -679,6 +844,7 @@ with tab_search:
                 only_active_cab=only_cab,
                 only_active_drw=only_drw,
                 matched_pairs=matched_pairs_set,
+                num_cols_grid=grid_cols_sel,
             )
 
             st.subheader("📋 Danh sách chứng từ tìm được")
@@ -717,7 +883,7 @@ with tab_search:
     else:
         st.info("Nhập **Số CT**, khoảng **Từ ngày / Đến ngày**, hoặc chọn **Loại Chứng từ** / **Tên Cuốn chứng từ** ở các ô trên để lọc.")
         if show_all:
-            render_visual_map()
+            render_visual_map(num_cols_grid=grid_cols_sel)
 
 # ------------------------------------------
 # TAB 2: ĐẶT TÊN CUỐN, TẠO TỦ – NGĂN & GÁN VỊ TRÍ
@@ -819,10 +985,10 @@ with tab_binders:
 
         st.divider()
 
-        # --- PHẦN 2: TẠO TẠM TỦ & NGĂN TRÊN APP ---
-        st.subheader("2. Tạo danh sách Tủ & Ngăn tạm trên app")
+        # --- PHẦN 2: TẠO, ĐỔI TÊN, XÓA TỦ & NGĂN (KIỂU BẢNG CỘT/DÒNG) ---
+        st.subheader("2. Tạo, Đổi tên & Xóa Tủ – Ngăn (bố trí theo cột trước, dòng sau)")
         st.caption(
-            "Tên Tủ không được trùng nhau. Tên Ngăn thuộc từng Tủ (chỉ kiểm tra không trùng trong cùng 1 Tủ, có thể trùng tên ngăn ở Tủ khác)."
+            "Ví dụ Tủ 4 ngăn (2 cột): Ngăn 1 ➔ Cột 1 Dòng 1, Ngăn 2 ➔ Cột 1 Dòng 2, Ngăn 3 ➔ Cột 2 Dòng 1, Ngăn 4 ➔ Cột 2 Dòng 2."
         )
 
         st.markdown(
@@ -860,50 +1026,108 @@ with tab_binders:
 
         temp_cabs = get_temp_cabinets()
 
-        cab_left, cab_right = st.columns(2, border=True)
-        with cab_left:
-            st.markdown("**🚪 Tủ đã có (chọn Tủ để xem Ngăn tương ứng)**")
-            selected_cab_for_create = st.selectbox(
-                "Chọn Tủ:",
-                options=temp_cabs if temp_cabs else ["(Chưa có Tủ nào)"],
-                key="create_panel_pick_cab",
-            )
-
-        with cab_right:
-            st.markdown("**➕ Tạo Tủ mới (tên Tủ không trùng)**")
-            c_in, c_btn = st.columns([2.2, 1.0])
-            with c_in:
-                new_cab_name = st.text_input("Tên Tủ mới:", placeholder="Ví dụ: Tủ 02", key="input_new_cab_name")
-            with c_btn:
+        # Khối tạo Tủ + tùy chọn số lượng ngăn & số cột
+        with st.container(border=True):
+            st.markdown("**➕ Tạo Tủ mới kèm số lượng Ngăn**")
+            t_c1, t_c2, t_c3, t_c4 = st.columns([2.0, 1.0, 1.0, 1.2])
+            with t_c1:
+                new_cab_name = st.text_input("Tên Tủ mới:", placeholder="Ví dụ: TỦ 1", key="input_new_cab_name")
+            with t_c2:
+                new_cab_drw_cnt = int(
+                    st.number_input("Số lượng ngăn:", min_value=0, max_value=40, value=4, step=1, key="input_new_cab_drw_cnt")
+                )
+            with t_c3:
+                new_cab_col_cnt = int(
+                    st.number_input("Số cột bảng:", min_value=1, max_value=6, value=2, step=1, key="input_new_cab_col_cnt")
+                )
+            with t_c4:
                 st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
-                if st.button("Tạo Tủ", key="btn_create_temp_cab", use_container_width=True):
-                    ok, msg = create_temp_cabinet(new_cab_name)
+                if st.button("Tạo Tủ & Ngăn", type="primary", key="btn_create_temp_cab", use_container_width=True):
+                    ok, msg = create_cabinet_with_drawers(new_cab_name, new_cab_drw_cnt, new_cab_col_cnt)
                     if ok:
                         st.success(msg)
                         st.rerun()
                     else:
                         st.error(msg)
 
-        drw_left, drw_right = st.columns(2, border=True)
-        drws_of_picked_cab = get_temp_drawers(selected_cab_for_create) if temp_cabs else []
+        # Khối Đổi tên / Xóa Tủ và Thêm / Đổi tên / Xóa Ngăn
+        mgmt_left, mgmt_right = st.columns(2, border=True)
 
-        with drw_left:
-            st.markdown(f"**🗄️ Ngăn đã có thuộc '{selected_cab_for_create}'**")
-            st.selectbox(
-                "Danh sách Ngăn của Tủ đã chọn:",
-                options=drws_of_picked_cab if drws_of_picked_cab else ["(Tủ này chưa có Ngăn nào)"],
-                key=f"view_drws_droplist_{selected_cab_for_create}",
+        with mgmt_left:
+            st.markdown("**🚪 Quản lý Tủ (Chọn / Đổi tên / Xóa Tủ)**")
+            selected_cab = st.selectbox(
+                "Chọn Tủ:",
+                options=temp_cabs if temp_cabs else ["(Chưa có Tủ nào)"],
+                key="mgmt_pick_cab",
             )
-
-        with drw_right:
-            st.markdown(f"**➕ Tạo Ngăn mới thuộc '{selected_cab_for_create}'**")
-            d_in, d_btn = st.columns([2.2, 1.0])
-            with d_in:
-                new_drw_name = st.text_input("Tên Ngăn mới:", placeholder="Ví dụ: Ngăn 1", key="input_new_drw_name")
-            with d_btn:
+            r_in1, r_btn1, d_btn1 = st.columns([2.0, 1.0, 0.9])
+            with r_in1:
+                rename_cab_val = st.text_input(
+                    "Tên Tủ mới:",
+                    value=selected_cab if temp_cabs else "",
+                    key=f"rename_cab_input_{selected_cab}",
+                )
+            with r_btn1:
                 st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
-                if st.button("Tạo Ngăn", key="btn_create_temp_drw", disabled=(not temp_cabs), use_container_width=True):
-                    ok, msg = create_temp_drawer(selected_cab_for_create, new_drw_name)
+                if st.button("Đổi tên Tủ", disabled=(not temp_cabs), key="btn_rename_cab", use_container_width=True):
+                    ok, msg = rename_cabinet(selected_cab, rename_cab_val)
+                    if ok:
+                        st.success(msg)
+                        st.rerun()
+                    else:
+                        st.error(msg)
+            with d_btn1:
+                st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
+                if st.button("🗑️ Xóa Tủ", disabled=(not temp_cabs), key="btn_del_cab", use_container_width=True):
+                    ok, msg = delete_cabinet(selected_cab)
+                    if ok:
+                        st.success(msg)
+                        st.rerun()
+                    else:
+                        st.error(msg)
+
+        with mgmt_right:
+            st.markdown(f"**🗄️ Quản lý Ngăn thuộc '{selected_cab}' (Thêm / Đổi tên / Xóa Ngăn)**")
+            drws_of_cab = get_temp_drawers(selected_cab) if temp_cabs else []
+
+            add_d_in, add_d_btn = st.columns([2.2, 1.0])
+            with add_d_in:
+                add_drw_name = st.text_input("Thêm Ngăn lẻ:", placeholder="Ví dụ: Ngăn 5", key="input_add_single_drw")
+            with add_d_btn:
+                st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
+                if st.button("➕ Thêm Ngăn", disabled=(not temp_cabs), key="btn_add_single_drw", use_container_width=True):
+                    ok, msg = add_single_drawer(selected_cab, add_drw_name)
+                    if ok:
+                        st.success(msg)
+                        st.rerun()
+                    else:
+                        st.error(msg)
+
+            selected_drw = st.selectbox(
+                "Chọn Ngăn để đổi tên hoặc xóa:",
+                options=drws_of_cab if drws_of_cab else ["(Tủ này chưa có Ngăn nào)"],
+                key=f"mgmt_pick_drw_{selected_cab}",
+            )
+            rn_d_in, rn_d_btn, dl_d_btn = st.columns([2.0, 1.0, 0.9])
+            with rn_d_in:
+                rename_drw_val = st.text_input(
+                    "Tên Ngăn mới:",
+                    value=selected_drw if drws_of_cab else "",
+                    key=f"rename_drw_input_{selected_cab}_{selected_drw}",
+                )
+            with rn_d_btn:
+                st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
+                if st.button("Đổi tên Ngăn", disabled=(not drws_of_cab), key="btn_rename_drw", use_container_width=True):
+                    ok, msg = rename_drawer(selected_cab, selected_drw, rename_drw_val)
+                    if ok:
+                        st.success(msg)
+                        st.rerun()
+                    else:
+                        st.error(msg)
+            with dl_d_btn:
+                st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
+                if st.button("🗑️ Xóa Ngăn", disabled=(not drws_of_cab), key="btn_del_drw", use_container_width=True):
+                    ok, msg = delete_drawer(selected_cab, selected_drw)
                     if ok:
                         st.success(msg)
                         st.rerun()
@@ -915,7 +1139,7 @@ with tab_binders:
                 f"**{t}**: {', '.join(get_temp_drawers(t)) if get_temp_drawers(t) else '(chưa có ngăn)'}"
                 for t in temp_cabs
             ]
-            st.info("🗂️ **Danh sách Tủ – Ngăn tạm hiện có trên app:**  " + "  |  ".join(summary_items))
+            st.info("🗂️ **Danh sách Tủ – Ngăn hiện có:**  " + "  |  ".join(summary_items))
 
         st.divider()
 
@@ -944,11 +1168,12 @@ with tab_binders:
 
             with col_pick_left:
                 st.markdown("**Danh sách cuốn (lọc nhanh, cuộn dọc/ngang, tick chọn tô màu xanh)**")
-                flt_q_col, flt_t_col = st.columns([1.3, 1.0])
+                flt_q_col, flt_t_col = st.columns([1.25, 1.05])
                 with flt_q_col:
                     cuon_search_txt = st.text_input("Tìm tên cuốn:", placeholder="Gõ tên cuốn để lọc...", key="binder_filter_txt")
                 with flt_t_col:
-                    tu_filter_opts = ["Tất cả Tủ"] + (temp_cabs if temp_cabs else ["Chưa phân tủ"])
+                    other_cabs = [c for c in (temp_cabs if temp_cabs else []) if c != "Chưa phân tủ"]
+                    tu_filter_opts = ["Tất cả Tủ", "Chưa phân tủ"] + other_cabs
                     cuon_filter_tu = st.selectbox("Lọc theo Tủ hiện tại:", options=tu_filter_opts, key="binder_filter_tu")
 
                 visible_indices = []
@@ -956,8 +1181,14 @@ with tab_binders:
                 for idx, r in cuon_summary.iterrows():
                     c_name_low = str(r["Tên Cuốn chứng từ"]).lower()
                     tu_cur_str = str(r["tu_hien_tai"])
+                    cur_tu_parts = [p.strip() for p in tu_cur_str.split(",") if p.strip()]
                     match_txt = (not q_low) or (q_low in c_name_low)
-                    match_tu = (cuon_filter_tu == "Tất cả Tủ") or (cuon_filter_tu in tu_cur_str)
+                    if cuon_filter_tu == "Tất cả Tủ":
+                        match_tu = True
+                    elif cuon_filter_tu == "Chưa phân tủ":
+                        match_tu = ("Chưa phân tủ" in cur_tu_parts) or (tu_cur_str.strip() == "Chưa phân tủ")
+                    else:
+                        match_tu = cuon_filter_tu in cur_tu_parts
                     if match_txt and match_tu:
                         visible_indices.append(idx)
 
@@ -1014,7 +1245,7 @@ with tab_binders:
             with col_assign_right:
                 st.markdown("**Chọn Tủ & Ngăn đích**")
                 if not temp_cabs:
-                    st.warning("Chưa có Tủ nào trong danh sách tạm. Hãy tạo Tủ ở mục 2 phía trên.")
+                    st.warning("Chưa có Tủ nào trong danh sách. Hãy tạo Tủ ở mục 2 phía trên.")
                 else:
                     sel_assign_cab = st.selectbox("Chọn Tủ:", options=temp_cabs, key="assign_pick_cab")
                     drws_of_assign_cab = get_temp_drawers(sel_assign_cab)
