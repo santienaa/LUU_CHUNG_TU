@@ -845,7 +845,7 @@ def render_visual_map(
     num_cols_grid: int | None = None,
     highlight_binders: set[str] | None = None,
 ):
-    """Sơ đồ giữ nguyên tọa độ Cột/Dòng/merge từ layout_df; hỗ trợ chọn và kéo-thả cuốn."""
+    """Sơ đồ giữ nguyên tọa độ Cột/Dòng/merge từ layout_df; ẩn 'Chưa phân tủ' nếu không có chứng từ/ngăn."""
     agg_map = query_sql(
         """
         SELECT
@@ -853,7 +853,7 @@ def render_visual_map(
             COALESCE(NULLIF(TRIM("Ngăn"), ''), 'Chưa phân ngăn') AS ngan,
             CASE WHEN TRIM(COALESCE("Tên Cuốn chứng từ", '')) = ''
                  THEN '(Chưa đặt tên cuốn)' ELSE TRIM("Tên Cuốn chứng từ") END AS binder_show,
-            COUNT(DISTINCT "Số CT") AS so_ct_n
+            COUNT(DISTINCT NULLIF(TRIM(COALESCE("Số CT", '')), '')) AS so_ct_n
         FROM vouchers
         GROUP BY 1, 2, 3
         ORDER BY 1, 2, 3
@@ -874,6 +874,12 @@ def render_visual_map(
     cabinets_payload = []
     for cab_name in cabs:
         cab_sub = agg_map[agg_map["tu"] == cab_name] if not agg_map.empty else pd.DataFrame()
+        # Ẩn mục 'Chưa phân tủ' nếu không có số chứng từ nào
+        if cab_name == "Chưa phân tủ":
+            total_so_ct = int(cab_sub["so_ct_n"].sum()) if not cab_sub.empty else 0
+            if total_so_ct <= 0:
+                continue
+
         cab_ldf = ldf[ldf["Tủ"].astype(str).map(_norm_key) == _norm_key(cab_name)] if not ldf.empty else pd.DataFrame()
         is_cab_hit = active_cab is not None and cab_name == active_cab
         span_lookup: dict[str, tuple[int, int, int]] = {}
@@ -899,8 +905,15 @@ def render_visual_map(
             if d and d != "Chưa phân ngăn" and d not in ordered_drws:
                 ordered_drws.append(d)
         if only_active_drw and (active_drw is not None or matched_pairs):
-            ordered_drws = [d for d in ordered_drws if (is_cab_hit and active_drw is not None and d == active_drw) or (matched_pairs is not None and (cab_name, d) in matched_pairs)]
+            ordered_drws = [
+                d for d in ordered_drws
+                if (is_cab_hit and active_drw is not None and d == active_drw)
+                or (matched_pairs is not None and (cab_name, d) in matched_pairs)
+            ]
         if only_active_drw and not ordered_drws:
+            continue
+        # Nếu là 'Chưa phân tủ' mà không có ngăn hiển thị nào thì bỏ qua để không vẽ khung trống
+        if cab_name == "Chưa phân tủ" and not ordered_drws:
             continue
 
         resolved_spans = [span_lookup[d] if d in span_lookup else parse_drawer_span(d) for d in ordered_drws]
@@ -938,13 +951,21 @@ def render_visual_map(
             drawers_payload.append({"name": drw_name, "label": display_drw_name, "colStart": c1_pos, "colEnd": c2_pos, "row": r_pos, "binders": binders})
         cabinets_payload.append({"name": cab_name, "cols": max_c, "drawers": drawers_payload})
 
+    if not cabinets_payload:
+        st.info("Chưa có dữ liệu vị trí Tủ – Ngăn để mô phỏng.")
+        return
+
     component_dir = os.path.join(os.path.dirname(__file__), "cabinet_map_component")
     map_component = st.components.v1.declare_component("cabinet_map_interactive", path=component_dir)
     event = map_component(
-        data={"cabinets": cabinets_payload,
-              "selected": {"binder": st.session_state.get("selected_map_binder"),
-                           "cabinet": st.session_state.get("selected_map_cabinet"),
-                           "drawer": st.session_state.get("selected_map_drawer")}},
+        data={
+            "cabinets": cabinets_payload,
+            "selected": {
+                "binder": st.session_state.get("selected_map_binder"),
+                "cabinet": st.session_state.get("selected_map_cabinet"),
+                "drawer": st.session_state.get("selected_map_drawer"),
+            },
+        },
         key="cabinet_map_interactive_v1",
         default=None,
     )
