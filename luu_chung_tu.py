@@ -1178,10 +1178,20 @@ with tab_search:
 
     if not cur_df.empty:
         loai_rows = query_sql(
-            'SELECT DISTINCT TRIM("Loại Chứng từ") AS v FROM vouchers WHERE TRIM(COALESCE("Loại Chứng từ", '')) <> '' ORDER BY 1'
+            """
+            SELECT DISTINCT TRIM("Loại Chứng từ") AS v
+            FROM vouchers
+            WHERE TRIM(COALESCE("Loại Chứng từ", '')) <> ''
+            ORDER BY 1
+            """
         )
         cuon_rows = query_sql(
-            'SELECT DISTINCT TRIM("Tên Cuốn chứng từ") AS v FROM vouchers WHERE TRIM(COALESCE("Tên Cuốn chứng từ", '')) <> '' ORDER BY 1'
+            """
+            SELECT DISTINCT TRIM("Tên Cuốn chứng từ") AS v
+            FROM vouchers
+            WHERE TRIM(COALESCE("Tên Cuốn chứng từ", '')) <> ''
+            ORDER BY 1
+            """
         )
         loai_options = ["Tất cả"] + loai_rows["v"].tolist()
         cuon_options = ["Tất cả"] + cuon_rows["v"].tolist()
