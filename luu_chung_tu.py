@@ -655,7 +655,178 @@ def _refresh_layout_df():
         st.session_state.temp_cabinet_map,
         default_cols=int(st.session_state.get("cabinet_grid_cols", 2)),
     )
-    
+
+def _init_grid_builder_state(n_rows: int = 6, n_cols: int = 5):
+    """Khởi tạo ma trận ô kiểu bảng Word: mỗi ô (r, c) thuộc về 1 vùng (group_id) có bounds (r1, c1, r2, c2)."""
+    n_rows = max(1, min(20, int(n_rows)))
+    n_cols = max(1, min(12, int(n_cols)))
+    regions = {}
+    grid_owner = []
+    gid = 1
+    for r in range(1, n_rows + 1):
+        row_owners = []
+        for c in range(1, n_cols + 1):
+            label = f"Ngăn {gid}"
+            regions[gid] = {
+                "id": gid,
+                "r1": r,
+                "c1": c,
+                "r2": r,
+                "c2": c,
+                "label": label,
+            }
+            row_owners.append(gid)
+            gid += 1
+        grid_owner.append(row_owners)
+
+    st.session_state.word_grid_rows = n_rows
+    st.session_state.word_grid_cols = n_cols
+    st.session_state.word_grid_regions = regions
+    st.session_state.word_grid_owner = grid_owner
+    st.session_state.word_grid_selected_cells = []
+
+
+def _recompute_regions_from_owner():
+    """Tính lại bounding box (r1, c1, r2, c2) của từng vùng sau khi gộp/tách ô."""
+    owner = st.session_state.get("word_grid_owner", [])
+    old_regions = st.session_state.get("word_grid_regions", {})
+    n_rows = len(owner)
+    n_cols = len(owner[0]) if n_rows else 0
+
+    coords_by_id: dict[int, list[tuple[int, int]]] = {}
+    for r_idx in range(n_rows):
+        for c_idx in range(n_cols):
+            gid = int(owner[r_idx][c_idx])
+            coords_by_id.setdefault(gid, []).append((r_idx + 1, c_idx + 1))
+
+    new_regions = {}
+    for idx_order, gid in enumerate(sorted(coords_by_id.keys()), start=1):
+        pts = coords_by_id[gid]
+        rs = [p[0] for p in pts]
+        cs = [p[1] for p in pts]
+        prev = old_regions.get(gid, {})
+        lbl = str(prev.get("label") or f"Ngăn {idx_order}").strip()
+        new_regions[gid] = {
+            "id": gid,
+            "r1": min(rs),
+            "c1": min(cs),
+            "r2": max(rs),
+            "c2": max(cs),
+            "label": lbl,
+        }
+    st.session_state.word_grid_regions = new_regions
+
+
+def _merge_selected_word_cells() -> tuple[bool, str]:
+    """Gộp các ô đang chọn thành 1 ngăn hình chữ nhật (kiểm tra tính liền mạch & không đè vùng khác)."""
+    selected = sorted(set(st.session_state.get("word_grid_selected_cells", [])))
+    if len(selected) < 2:
+        return False, "Hãy chọn ít nhất 2 ô liền kề để gộp (Merge)."
+
+    rs = [p[0] for p in selected]
+    cs = [p[1] for p in selected]
+    r1, r2 = min(rs), max(rs)
+    c1, c2 = min(cs), max(cs)
+
+    expected_cells = {(r, c) for r in range(r1, r2 + 1) for c in range(c1, c2 + 1)}
+    if set(selected) != expected_cells:
+        return False, "Chỉ có thể gộp các ô tạo thành hình chữ nhật kín (không có ô trống ở giữa)."
+
+    owner = st.session_state.get("word_grid_owner", [])
+    regions = st.session_state.get("word_grid_regions", {})
+    involved_gids = {int(owner[r - 1][c - 1]) for (r, c) in expected_cells}
+
+    # Đảm bảo không cắt đôi một vùng đã gộp trước đó
+    for gid in involved_gids:
+        reg = regions.get(gid)
+        if reg:
+            for rr in range(reg["r1"], reg["r2"] + 1):
+                for cc in range(reg["c1"], reg["c2"] + 1):
+                    if (rr, cc) not in expected_cells:
+                        return False, f"Vùng '{reg['label']}' đang nằm tràn ra ngoài vùng chọn; hãy chọn toàn bộ vùng đó."
+
+    keep_gid = min(involved_gids)
+    first_label = regions.get(keep_gid, {}).get("label", "Ngăn gộp")
+    for r in range(r1, r2 + 1):
+        for c in range(c1, c2 + 1):
+            owner[r - 1][c - 1] = keep_gid
+
+    st.session_state.word_grid_owner = owner
+    _recompute_regions_from_owner()
+    st.session_state.word_grid_regions[keep_gid]["label"] = first_label
+    st.session_state.word_grid_selected_cells = []
+    return True, f"Đã gộp vùng D{r1}..D{r2}, C{c1}..C{c2} thành '{first_label}'."
+
+
+def _unmerge_selected_word_cells() -> tuple[bool, str]:
+    """Tách các ô đang chọn trở lại thành từng ô đơn lẻ."""
+    selected = set(st.session_state.get("word_grid_selected_cells", []))
+    if not selected:
+        return False, "Hãy chọn ít nhất 1 ô để tách (Unmerge)."
+
+    owner = st.session_state.get("word_grid_owner", [])
+    regions = st.session_state.get("word_grid_regions", {})
+    max_existing_gid = max(
+        [0] + [int(x) for row in owner for x in row] + [int(k) for k in regions.keys()]
+    )
+
+    involved_gids = {int(owner[r - 1][c - 1]) for (r, c) in selected}
+    next_gid = max_existing_gid + 1
+    counter = 1
+
+    for gid in sorted(involved_gids):
+        reg = regions.get(gid, {})
+        base_lbl = split_drawer_name(reg.get("label", f"Ngăn {gid}"))[0] or f"Ngăn {gid}"
+        for r in range(reg.get("r1", 1), reg.get("r2", 1) + 1):
+            for c in range(reg.get("c1", 1), reg.get("c2", 1) + 1):
+                if (r, c) in selected:
+                    owner[r - 1][c - 1] = next_gid
+                    regions[next_gid] = {
+                        "id": next_gid,
+                        "r1": r,
+                        "c1": c,
+                        "r2": r,
+                        "c2": c,
+                        "label": f"{base_lbl} ({counter})",
+                    }
+                    next_gid += 1
+                    counter += 1
+
+    st.session_state.word_grid_owner = owner
+    st.session_state.word_grid_regions = regions
+    _recompute_regions_from_owner()
+    st.session_state.word_grid_selected_cells = []
+    return True, "Đã tách các ô đã chọn thành từng ô riêng biệt."
+
+
+def _build_drawers_from_word_grid() -> tuple[list[str], int]:
+    """Chuyển danh sách vùng đã merge thành danh sách tên ngăn chuẩn có tọa độ (C...-D...)."""
+    _recompute_regions_from_owner()
+    regions = st.session_state.get("word_grid_regions", {})
+    n_cols = max(1, int(st.session_state.get("word_grid_cols", 1)))
+
+    # Sắp xếp theo dòng bắt đầu (r1), sau đó cột bắt đầu (c1)
+    sorted_regs = sorted(regions.values(), key=lambda x: (x["r1"], x["c1"], x["id"]))
+    drawers: list[str] = []
+    for idx, reg in enumerate(sorted_regs, start=1):
+        c1, c2 = int(reg["c1"]), int(reg["c2"])
+        r1, r2 = int(reg["r1"]), int(reg["r2"])
+        raw_lbl = str(reg.get("label") or f"Ngăn {idx}").strip()
+        prefix, _ = split_drawer_name(raw_lbl)
+        clean_prefix = prefix or f"Ngăn {idx}"
+
+        if c1 == c2 and r1 == r2:
+            tag = f"(C{c1}-D{r1})"
+        elif c2 > c1 and r1 == r2:
+            tag = f"(C{c1}-{c2}-D{r1})"
+        elif c1 == c2 and r2 > r1:
+            tag = f"(C{c1}-D{r1}-{r2})"
+        else:
+            tag = f"(C{c1}-{c2}-D{r1}-{r2})"
+
+        drawers.append(f"{clean_prefix} {tag}")
+    return drawers, n_cols
+
 def create_cabinet_with_drawers(
     tu_name: str,
     num_drawers: int,
@@ -1458,133 +1629,206 @@ with tab_binders:
 
         temp_cabs = get_temp_cabinets()
 
+
+    with st.container(border=True):
+        if "word_grid_owner" not in st.session_state:
+            _init_grid_builder_state(n_rows=6, n_cols=5)
+
         with st.container(border=True):
-            st.markdown("**➕ Tạo Tủ mới**")
+            st.markdown("**➕ Tạo Tủ mới (Thao tác lưới Dòng × Cột & Gộp ô giống Microsoft Word)**")
             t_c1, t_c2 = st.columns([3.0, 1.2])
             with t_c1:
-                new_cab_name = st.text_input("Tên Tủ mới:", placeholder="Ví dụ: TỦ B", key="input_new_cab_name")
+                new_cab_name = st.text_input("Tên Tủ mới:", placeholder="Ví dụ: TỦ 01", key="input_new_cab_name")
             with t_c2:
                 st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
-                create_clicked = st.button("Tạo Tủ", type="primary", key="btn_create_temp_cab", use_container_width=True)
+                create_clicked = st.button("💾 Tạo Tủ từ lưới", type="primary", key="btn_create_temp_cab", use_container_width=True)
 
-            use_custom_rows = st.checkbox(
-                "Tùy biến số ngăn & merge cột/dòng",
-                value=False,
-                key="chk_use_custom_rows",
+            use_word_builder = st.checkbox(
+                "Mở bảng lưới trực quan (chọn số dòng & số cột, gộp/tách ô như Word)",
+                value=True,
+                key="chk_use_word_builder",
             )
 
-            active_row_specs: list[str] | None = None
-            active_col_specs: list[str] | None = None
-            inferred_cols = 2
+            if use_word_builder:
+                g_c1, g_c2, g_c3, g_c4 = st.columns([1.2, 1.2, 1.4, 1.2])
+                with g_c1:
+                    init_r = int(
+                        st.number_input(
+                            "Tổng số dòng:",
+                            min_value=1,
+                            max_value=20,
+                            value=int(st.session_state.get("word_grid_rows", 6)),
+                            step=1,
+                            key="wg_input_rows",
+                        )
+                    )
+                with g_c2:
+                    init_c = int(
+                        st.number_input(
+                            "Tổng số cột:",
+                            min_value=1,
+                            max_value=12,
+                            value=int(st.session_state.get("word_grid_cols", 5)),
+                            step=1,
+                            key="wg_input_cols",
+                        )
+                    )
+                with g_c3:
+                    st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
+                    if st.button("📐 Dựng lại bảng lưới", key="btn_wg_rebuild", use_container_width=True):
+                        _init_grid_builder_state(init_r, init_c)
+                        st.rerun()
+                with g_c4:
+                    st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
+                    if st.button("🔄 Bỏ chọn ô", key="btn_wg_clear_sel", use_container_width=True):
+                        st.session_state.word_grid_selected_cells = []
+                        st.rerun()
 
-            if use_custom_rows:
-                custom_axis = st.radio(
-                    "Tùy biến theo:",
-                    ["Theo từng dòng (merge cột)", "Theo từng cột (merge dòng)"],
-                    horizontal=True,
-                    key="custom_axis_mode",
+                # Cho phép chọn nhanh vùng hình chữ nhật (Từ Dòng/Cột -> Đến Dòng/Cột) hoặc tick từng ô
+                cur_r_cnt = len(st.session_state.word_grid_owner)
+                cur_c_cnt = len(st.session_state.word_grid_owner[0]) if cur_r_cnt else 1
+                with st.expander("⚡ Chọn nhanh vùng ô (kiểu kéo chuột bôi đen trong Word)", expanded=False):
+                    q_r1, q_c1, q_r2, q_c2, q_btn = st.columns([1, 1, 1, 1, 1.3])
+                    with q_r1:
+                        sr1 = int(st.number_input("Từ dòng:", 1, cur_r_cnt, 1, key="wg_q_r1"))
+                    with q_c1:
+                        sc1 = int(st.number_input("Từ cột:", 1, cur_c_cnt, 1, key="wg_q_c1"))
+                    with q_r2:
+                        sr2 = int(st.number_input("Đến dòng:", 1, cur_r_cnt, cur_r_cnt, key="wg_q_r2"))
+                    with q_c2:
+                        sc2 = int(st.number_input("Đến cột:", 1, cur_c_cnt, 1, key="wg_q_c2"))
+                    with q_btn:
+                        st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
+                        if st.button("Chọn vùng này", key="btn_wg_pick_rect", use_container_width=True):
+                            lo_r, hi_r = min(sr1, sr2), max(sr1, sr2)
+                            lo_c, hi_c = min(sc1, sc2), max(sc1, sc2)
+                            st.session_state.word_grid_selected_cells = [
+                                (r, c) for r in range(lo_r, hi_r + 1) for c in range(lo_c, hi_c + 1)
+                            ]
+                            st.rerun()
+
+                # Thanh thao tác Merge / Unmerge giống Layout -> Merge Cells trong Word
+                m_b1, m_b2, m_info = st.columns([1.3, 1.3, 2.6])
+                with m_b1:
+                    if st.button("🔀 Gộp ô đã chọn (Merge)", type="secondary", key="btn_wg_merge", use_container_width=True):
+                        ok_m, msg_m = _merge_selected_word_cells()
+                        if ok_m:
+                            st.success(msg_m)
+                        else:
+                            st.warning(msg_m)
+                        st.rerun()
+                with m_b2:
+                    if st.button("⏹️ Tách ô đã chọn (Unmerge)", key="btn_wg_unmerge", use_container_width=True):
+                        ok_u, msg_u = _unmerge_selected_word_cells()
+                        if ok_u:
+                            st.success(msg_u)
+                        else:
+                            st.warning(msg_u)
+                        st.rerun()
+
+                sel_set = set(st.session_state.get("word_grid_selected_cells", []))
+                with m_info:
+                    st.caption(f"Đang chọn **{len(sel_set)}** ô trên bảng lưới.")
+
+                # Hiển thị bảng lưới tương tác (mỗi ô tick để chọn gộp/tách)
+                owner = st.session_state.word_grid_owner
+                regions = st.session_state.word_grid_regions
+                new_sel_set = set(sel_set)
+
+                for r_i in range(cur_r_cnt):
+                    cols_ui = st.columns(cur_c_cnt, gap="small")
+                    for c_i in range(cur_c_cnt):
+                        gid = int(owner[r_i][c_i])
+                        reg = regions.get(gid, {})
+                        coord_pos = (r_i + 1, c_i + 1)
+                        is_top_left = (reg.get("r1") == r_i + 1) and (reg.get("c1") == c_i + 1)
+                        span_h = int(reg.get("r2", r_i + 1)) - int(reg.get("r1", r_i + 1)) + 1
+                        span_w = int(reg.get("c2", c_i + 1)) - int(reg.get("c1", c_i + 1)) + 1
+                        span_badge = ""
+                        if span_h > 1 or span_w > 1:
+                            span_badge = f" [{span_h}D×{span_w}C]"
+
+                        cell_title = (
+                            f"{reg.get('label', f'Ngăn {gid}')}{span_badge}"
+                            if is_top_left
+                            else f"↳ {reg.get('label', f'Ngăn {gid}')} (D{r_i+1},C{c_i+1})"
+                        )
+                        with cols_ui[c_i]:
+                            picked = st.checkbox(
+                                cell_title,
+                                value=(coord_pos in sel_set),
+                                key=f"wg_cell_{r_i}_{c_i}_{gid}",
+                            )
+                            if picked:
+                                new_sel_set.add(coord_pos)
+                            else:
+                                new_sel_set.discard(coord_pos)
+
+                st.session_state.word_grid_selected_cells = sorted(new_sel_set)
+
+                # Danh sách các ngăn sau khi gộp để sửa tên ngăn trực tiếp trước khi lưu Tủ
+                st.markdown("**✏️ Đặt tên cho từng ngăn trên bảng lưới:**")
+                _recompute_regions_from_owner()
+                sorted_regs = sorted(
+                    st.session_state.word_grid_regions.values(),
+                    key=lambda x: (x["r1"], x["c1"], x["id"]),
                 )
-
-                if custom_axis == "Theo từng dòng (merge cột)":
-                    st.caption(
-                        "Nhập cấu hình từng dòng (cách nhau bằng dấu phẩy): ví dụ `1-6` (1 ngăn merge cột 1–6), "
-                        "`6` (6 ngăn chia đều cột 1..6), `1-3, 4-5, 6` (3 ngăn cột 1–3, 4–5, 6), `1, 5-6` (2 ngăn cột 1 và 5–6)."
+                for idx_reg, reg in enumerate(sorted_regs):
+                    gid = reg["id"]
+                    r1, c1, r2, c2 = reg["r1"], reg["c1"], reg["r2"], reg["c2"]
+                    pos_desc = (
+                        f"Dòng {r1}, Cột {c1}"
+                        if (r1 == r2 and c1 == c2)
+                        else f"Dòng {r1}–{r2}, Cột {c1}–{c2}"
                     )
-                    specs_list = st.session_state.custom_row_specs
-                    for r_idx in range(len(specs_list)):
-                        rc1, rc2 = st.columns([5.2, 0.8])
-                        with rc1:
-                            st.text_input(
-                                f"Dòng {r_idx + 1}:",
-                                value=specs_list[r_idx],
-                                key=f"custom_row_spec_input_{r_idx}",
-                            )
-                        with rc2:
-                            st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
-                            if len(specs_list) > 1 and st.button("🗑️", key=f"del_custom_row_{r_idx}"):
-                                synced = [
-                                    st.session_state.get(f"custom_row_spec_input_{i}", specs_list[i])
-                                    for i in range(len(specs_list))
-                                ]
-                                synced.pop(r_idx)
-                                st.session_state.custom_row_specs = synced
-                                for i in range(len(synced)):
-                                    st.session_state[f"custom_row_spec_input_{i}"] = synced[i]
-                                st.rerun()
+                    n_c1, n_c2 = st.columns([2.2, 2.8])
+                    with n_c1:
+                        st.caption(f"**Vùng {idx_reg + 1}:** {pos_desc}")
+                    with n_c2:
+                        edited_lbl = st.text_input(
+                            f"Tên vùng {idx_reg + 1}",
+                            value=str(reg.get("label") or f"Ngăn {idx_reg + 1}"),
+                            key=f"wg_reg_label_{gid}",
+                            label_visibility="collapsed",
+                        )
+                        st.session_state.word_grid_regions[gid]["label"] = edited_lbl
 
-                    if st.button("➕ Thêm dòng cấu hình", key="btn_add_custom_row"):
-                        synced = [
-                            st.session_state.get(f"custom_row_spec_input_{i}", specs_list[i])
-                            for i in range(len(specs_list))
-                        ]
-                        synced.append("6")
-                        st.session_state.custom_row_specs = synced
-                        st.rerun()
-
-                    active_row_specs = [
-                        st.session_state.get(f"custom_row_spec_input_{i}", specs_list[i])
-                        for i in range(len(specs_list))
-                    ]
-                    st.session_state.custom_row_specs = list(active_row_specs)
-                    inferred_cols = infer_cols_from_specs(active_row_specs, fallback_cols=6)
-                else:
-                    st.caption(
-                        "Nhập cấu hình từng cột (cách nhau bằng dấu phẩy): ví dụ `1-4` (1 ngăn merge dòng 1–4 trên cột đó), "
-                        "`4` (4 ngăn chia đều dòng 1..4), `1-2, 3-4` (2 ngăn dòng 1–2 và 3–4), `1, 3-4` (ngăn dòng 1 và gộp dòng 3–4)."
-                    )
-                    col_specs_list = st.session_state.custom_col_specs
-                    for c_idx in range(len(col_specs_list)):
-                        cc1, cc2 = st.columns([5.2, 0.8])
-                        with cc1:
-                            st.text_input(
-                                f"Cột {c_idx + 1}:",
-                                value=col_specs_list[c_idx],
-                                key=f"custom_col_spec_input_{c_idx}",
-                            )
-                        with cc2:
-                            st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
-                            if len(col_specs_list) > 1 and st.button("🗑️", key=f"del_custom_col_{c_idx}"):
-                                synced_c = [
-                                    st.session_state.get(f"custom_col_spec_input_{i}", col_specs_list[i])
-                                    for i in range(len(col_specs_list))
-                                ]
-                                synced_c.pop(c_idx)
-                                st.session_state.custom_col_specs = synced_c
-                                for i in range(len(synced_c)):
-                                    st.session_state[f"custom_col_spec_input_{i}"] = synced_c[i]
-                                st.rerun()
-
-                    if st.button("➕ Thêm cột cấu hình", key="btn_add_custom_col"):
-                        synced_c = [
-                            st.session_state.get(f"custom_col_spec_input_{i}", col_specs_list[i])
-                            for i in range(len(col_specs_list))
-                        ]
-                        synced_c.append("4")
-                        st.session_state.custom_col_specs = synced_c
-                        st.rerun()
-
-                    active_col_specs = [
-                        st.session_state.get(f"custom_col_spec_input_{i}", col_specs_list[i])
-                        for i in range(len(col_specs_list))
-                    ]
-                    st.session_state.custom_col_specs = list(active_col_specs)
-                    inferred_cols = len(active_col_specs)
             else:
                 st.caption("Tủ mới được tạo ở trạng thái chưa có ngăn. Dùng mục ‘Thêm Ngăn’ bên dưới để khai báo từng ngăn và tọa độ.")
 
             if create_clicked:
-                ok, msg = create_cabinet_with_drawers(
-                    new_cab_name,
-                    0 if (active_row_specs is None and active_col_specs is None) else len(active_row_specs or active_col_specs or []),
-                    inferred_cols,
-                    custom_row_specs=active_row_specs,
-                    custom_col_specs=active_col_specs,
-                )
-                if ok:
-                    st.success(msg)
-                    st.rerun()
+                if use_word_builder:
+                    drawers_from_grid, grid_cols_cnt = _build_drawers_from_word_grid()
+                    clean_tu = " ".join((new_cab_name or "").strip().split())
+                    if not clean_tu:
+                        st.error("Vui lòng nhập tên Tủ.")
+                    elif clean_tu == "Chưa phân tủ":
+                        st.error("Tên Tủ không hợp lệ.")
+                    elif any(_norm_key(ex) == _norm_key(clean_tu) for ex in st.session_state.temp_cabinet_map):
+                        st.error(f"Tên Tủ '{clean_tu}' đã tồn tại.")
+                    else:
+                        st.session_state.temp_cabinet_map[clean_tu] = drawers_from_grid
+                        st.session_state.cabinet_grid_cols = max(
+                            int(st.session_state.get("cabinet_grid_cols", 2)),
+                            grid_cols_cnt,
+                        )
+                        _refresh_layout_df()
+                        st.success(
+                            f"Đã tạo Tủ '{clean_tu}' với {len(drawers_from_grid)} ngăn từ bảng lưới ({cur_r_cnt} dòng × {grid_cols_cnt} cột)."
+                        )
+                        st.rerun()
                 else:
-                    st.error(msg)
+                    ok, msg = create_cabinet_with_drawers(new_cab_name, 0, 2)
+                    if ok:
+                        st.success(msg)
+                        st.rerun()
+                    else:
+                        st.error(msg)
+
+
+        
+
+
         
         mgmt_left, mgmt_right = st.columns(2, border=True)
 
