@@ -618,6 +618,150 @@ def export_data_excel(df: pd.DataFrame, layout_df: pd.DataFrame, cab_map: dict, 
     return buf.getvalue()
 
 
+def _extract_gsheet_id(sheet_url_or_id: str) -> str:
+    """Lấy Spreadsheet ID từ link Google Sheets hoặc chuỗi ID trực tiếp."""
+    s = (sheet_url_or_id or "").strip()
+    if not s:
+        raise ValueError("Vui lòng nhập link hoặc ID Google Sheets.")
+    m = re.search(r"/spreadsheets/d/([a-zA-Z0-9-_]+)", s)
+    if m:
+        return m.group(1)
+    if re.fullmatch(r"[a-zA-Z0-9-_]{20,}", s):
+        return s
+    raise ValueError("Link Google Sheets không hợp lệ (không tìm thấy ID).")
+
+
+@st.cache_resource(show_spinner=False)
+def get_gspread_client():
+    """Khởi tạo gspread client từ st.secrets['gcp_service_account'] hoặc file JSON cục bộ."""
+    scopes = [
+        "https://www.googleapis.com/auth/spreadsheets",
+        "https://www.googleapis.com/auth/drive",
+    ]
+    try:
+        import gspread
+        from google.oauth2.service_account import Credentials
+    except ImportError as exc:
+        raise RuntimeError("Thiếu thư viện gspread hoặc google-auth. Hãy cài: pip install gspread google-auth") from exc
+
+    if "gcp_service_account" in st.secrets:
+        sa_info = dict(st.secrets["gcp_service_account"])
+        creds = Credentials.from_service_account_info(sa_info, scopes=scopes)
+        return gspread.authorize(creds)
+
+    local_key_candidates = [
+        os.path.join(os.path.dirname(__file__), "service_account.json"),
+        os.path.join(os.path.dirname(__file__), "credentials.json"),
+    ]
+    for key_path in local_key_candidates:
+        if os.path.exists(key_path):
+            creds = Credentials.from_service_account_file(key_path, scopes=scopes)
+            return gspread.authorize(creds)
+
+    raise FileNotFoundError(
+        "Chưa cấu hình Service Account. Hãy thêm [gcp_service_account] vào .streamlit/secrets.toml "
+        "hoặc đặt file service_account.json cạnh file code."
+    )
+
+
+def _worksheet_to_df(ws) -> pd.DataFrame:
+    """Chuyển nội dung 1 worksheet Google Sheets thành DataFrame."""
+    values = ws.get_all_values()
+    if not values:
+        return pd.DataFrame()
+    headers = [str(h).strip() for h in values[0]]
+    rows = values[1:]
+    if not rows:
+        return pd.DataFrame(columns=headers)
+    norm_rows = []
+    for r in rows:
+        if len(r) < len(headers):
+            r = r + [""] * (len(headers) - len(r))
+        elif len(r) > len(headers):
+            r = r[: len(headers)]
+        norm_rows.append(r)
+    return pd.DataFrame(norm_rows, columns=headers)
+
+
+def _df_to_worksheet(sh, tab_name: str, df: pd.DataFrame):
+    """Ghi đè toàn bộ DataFrame lên worksheet tab_name (tạo mới nếu chưa có)."""
+    try:
+        ws = sh.worksheet(tab_name)
+    except Exception:
+        ws = sh.add_worksheet(title=tab_name, rows=max(100, len(df) + 20), cols=max(10, len(df.columns) + 5))
+
+    safe_df = df.fillna("").copy()
+    for c in safe_df.columns:
+        safe_df[c] = safe_df[c].apply(
+            lambda v: "" if pd.isna(v) else (v.strftime("%d/%m/%Y") if isinstance(v, (datetime, date, pd.Timestamp)) else str(v))
+        )
+
+    payload = [list(safe_df.columns)] + safe_df.values.tolist()
+    needed_rows = max(1, len(payload))
+    needed_cols = max(1, len(safe_df.columns))
+    if ws.row_count < needed_rows:
+        ws.resize(rows=needed_rows + 50, cols=max(ws.col_count, needed_cols))
+    if ws.col_count < needed_cols:
+        ws.resize(rows=ws.row_count, cols=needed_cols + 5)
+
+    ws.clear()
+    ws.update(range_name="A1", values=payload, value_input_option="USER_ENTERED")
+
+
+def load_from_google_sheet(sheet_url_or_id: str) -> tuple[pd.DataFrame, pd.DataFrame | None, str]:
+    """Đọc sheet 'chung_tu' (hoặc sheet đầu) và 'so_do_tu_ngan' trực tiếp từ Google Sheets."""
+    sheet_id = _extract_gsheet_id(sheet_url_or_id)
+    gc = get_gspread_client()
+    sh = gc.open_by_key(sheet_id)
+    ws_titles = [w.title for w in sh.worksheets()]
+    if not ws_titles:
+        raise ValueError("File Google Sheets không có sheet nào.")
+
+    main_tab = "chung_tu" if "chung_tu" in ws_titles else ("kvct" if "kvct" in ws_titles else ws_titles[0])
+    raw_main = _worksheet_to_df(sh.worksheet(main_tab))
+    norm_df = normalize_uploaded_df(raw_main)
+
+    layout_raw = None
+    if "so_do_tu_ngan" in ws_titles:
+        layout_raw = _worksheet_to_df(sh.worksheet("so_do_tu_ngan"))
+
+    return norm_df, layout_raw, sh.title
+
+
+def save_to_google_sheet(
+    sheet_url_or_id: str,
+    df: pd.DataFrame,
+    layout_df: pd.DataFrame,
+    cab_map: dict,
+    default_cols: int = 2,
+) -> str:
+    """Ghi trực tiếp dữ liệu chứng từ ('chung_tu') và sơ đồ tủ ngăn ('so_do_tu_ngan') lên Google Sheets."""
+    sheet_id = _extract_gsheet_id(sheet_url_or_id)
+    gc = get_gspread_client()
+    sh = gc.open_by_key(sheet_id)
+
+    out_df = df.copy()
+    for col in STANDARD_COLS:
+        if col not in out_df.columns:
+            out_df[col] = ""
+    out_df = out_df[STANDARD_COLS]
+
+    if layout_df is not None and not layout_df.empty:
+        out_layout = layout_df.copy()
+        for c in LAYOUT_COLS:
+            if c not in out_layout.columns:
+                out_layout[c] = ""
+        out_layout = out_layout[LAYOUT_COLS]
+    else:
+        out_layout = rebuild_layout_df_from_map(cab_map, default_cols=default_cols)
+
+    _df_to_worksheet(sh, "chung_tu", out_df)
+    _df_to_worksheet(sh, "so_do_tu_ngan", out_layout)
+    return sh.title
+
+
+
+
 def normalize_uploaded_df(raw_df: pd.DataFrame) -> pd.DataFrame:
     df = raw_df.copy()
     df.columns = [str(c).strip() for c in df.columns]
@@ -1298,87 +1442,134 @@ def render_visual_map(
 # ==========================================
 st.title("🗄️ Quản Lý & Định Vị Chứng Từ Lưu Trữ (Làm Việc Với File Excel PC)")
 
-top1, top2, top3 = st.columns([1.4, 2.2, 1.4])
+if "gsheet_url" not in st.session_state:
+    st.session_state.gsheet_url = ""
 
-with top1:
+if "data_source_mode" not in st.session_state:
+    st.session_state.data_source_mode = "Google Sheets"
+
+st.title("🗄️ Quản Lý & Định Vị Chứng Từ Lưu Trữ")
+
+mode_col, dl_tmpl_col = st.columns([2.6, 1.4])
+with mode_col:
+    source_mode = st.radio(
+        "Nguồn dữ liệu làm việc:",
+        ["Google Sheets", "File Excel trên PC"],
+        horizontal=True,
+        key="data_source_mode",
+    )
+with dl_tmpl_col:
     st.download_button(
-        "📄 1. Tải file Excel mẫu (.xlsx)",
+        "📄 Tải file Excel mẫu (.xlsx)",
         data=make_template_excel(),
         file_name="MAU_CHUNG_TU_TU_NGAN.xlsx",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         use_container_width=True,
     )
 
-with top2:
-    uploaded = st.file_uploader(
-        "2. Upload file chứng từ từ PC (.xlsx / .xls)",
-        type=["xlsx", "xls"],
-        label_visibility="collapsed",
-    )
-    if uploaded is not None:
-        file_sig = f"{uploaded.name}_{uploaded.size}"
-        if st.session_state.get("_loaded_sig") != file_sig:
-            file_bytes = uploaded.getvalue()
-            xl = pd.ExcelFile(io.BytesIO(file_bytes))
-            sheet_default = (
-                "chung_tu"
-                if "chung_tu" in xl.sheet_names
-                else ("kvct" if "kvct" in xl.sheet_names else xl.sheet_names[0])
-            )
-            raw = read_excel_fast(file_bytes, sheet_default)
-            norm_df = normalize_uploaded_df(raw)
-            st.session_state.voucher_df = norm_df
-            sync_vouchers_to_duckdb(norm_df)
-
-            layout_raw = None
-            if "so_do_tu_ngan" in xl.sheet_names:
-                layout_raw = read_excel_fast(file_bytes, "so_do_tu_ngan")
-            restore_cabinet_map_from_layout_and_db(layout_raw)
-
-            st.session_state.source_filename = uploaded.name
-            st.session_state["_loaded_sig"] = file_sig
-            st.rerun()
-
-with top3:
-    cur_df = st.session_state.voucher_df
-    out_name = (
-        f"CAP_NHAT_{st.session_state.source_filename}"
-        if st.session_state.source_filename
-        else f"CHUNG_TU_{date.today().strftime('%Y%m%d')}.xlsx"
-    )
-    st.download_button(
-        "💾 3. Tải file về lưu PC (.xlsx)",
-        data=export_data_excel(
-            cur_df,
-            st.session_state.get("layout_df", pd.DataFrame(columns=LAYOUT_COLS)),
-            st.session_state.get("temp_cabinet_map", {}),
-            default_cols=int(st.session_state.get("cabinet_grid_cols", 2)),
-        ),
-        file_name=out_name,
-        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        type="primary",
-        use_container_width=True,
-    )
-
 cur_df = st.session_state.voucher_df
-if cur_df.empty:
-    st.warning("Chưa có dữ liệu nào được tải lên. Hãy bấm **Tải file Excel mẫu** hoặc **Upload file chứng từ từ PC** để bắt đầu.")
+
+if source_mode == "Google Sheets":
+    gs1, gs2, gs3 = st.columns([2.6, 1.0, 1.2])
+    with gs1:
+        gs_input = st.text_input(
+            "Link hoặc ID Google Sheets:",
+            value=st.session_state.gsheet_url,
+            placeholder="https://docs.google.com/spreadsheets/d/...",
+            label_visibility="collapsed",
+            key="gsheet_url_input",
+        )
+    with gs2:
+        load_gs_clicked = st.button("☁️ Tải từ Sheet", use_container_width=True, key="btn_load_gsheet")
+    with gs3:
+        save_gs_clicked = st.button(
+            "💾 Lưu lên Sheet",
+            type="primary",
+            disabled=cur_df.empty,
+            use_container_width=True,
+            key="btn_save_gsheet",
+        )
+
+    if load_gs_clicked:
+        try:
+            with st.spinner("Đang đọc dữ liệu từ Google Sheets..."):
+                norm_df, layout_raw, sh_title = load_from_google_sheet(gs_input)
+                st.session_state.voucher_df = norm_df
+                sync_vouchers_to_duckdb(norm_df)
+                restore_cabinet_map_from_layout_and_db(layout_raw)
+                st.session_state.gsheet_url = gs_input.strip()
+                st.session_state.source_filename = f"[GSheet] {sh_title}"
+                st.success(f"Đã tải dữ liệu từ Google Sheets: **{sh_title}**!")
+                st.rerun()
+        except Exception as e:
+            st.error(f"Lỗi tải từ Google Sheets: {e}")
+
+    if save_gs_clicked:
+        try:
+            with st.spinner("Đang cập nhật trực tiếp lên Google Sheets..."):
+                sh_title = save_to_google_sheet(
+                    gs_input or st.session_state.gsheet_url,
+                    cur_df,
+                    st.session_state.get("layout_df", pd.DataFrame(columns=LAYOUT_COLS)),
+                    st.session_state.get("temp_cabinet_map", {}),
+                    default_cols=int(st.session_state.get("cabinet_grid_cols", 2)),
+                )
+                st.session_state.gsheet_url = (gs_input or st.session_state.gsheet_url).strip()
+                st.success(f"Đã cập nhật trực tiếp 2 sheet `chung_tu` & `so_do_tu_ngan` lên **{sh_title}**!")
+        except Exception as e:
+            st.error(f"Lỗi khi lưu lên Google Sheets: {e}")
+
 else:
-    stats_df = query_sql(
-        """
-        SELECT
-            COUNT(*) AS total_rows,
-            COUNT(DISTINCT "Số CT") AS total_so_ct,
-            COUNT(DISTINCT NULLIF(TRIM(COALESCE("Tên Cuốn chứng từ", '')), '')) AS total_binders
-        FROM vouchers
-        """
-    )
-    st.caption(
-        f"Đang làm việc trên **{int(stats_df.loc[0, 'total_rows']):,}** dòng | "
-        f"**{int(stats_df.loc[0, 'total_so_ct']):,}** Số CT | "
-        f"**{int(stats_df.loc[0, 'total_binders']):,}** Cuốn đã đặt tên (DuckDB) | "
-        f"Nguồn: `{st.session_state.source_filename or 'Chưa lưu file'}`"
-    )
+    up_col, exp_col = st.columns([2.6, 1.4])
+    with up_col:
+        uploaded = st.file_uploader(
+            "Upload file chứng từ từ PC (.xlsx / .xls)",
+            type=["xlsx", "xls"],
+            label_visibility="collapsed",
+        )
+        if uploaded is not None:
+            file_sig = f"{uploaded.name}_{uploaded.size}"
+            if st.session_state.get("_loaded_sig") != file_sig:
+                file_bytes = uploaded.getvalue()
+                xl = pd.ExcelFile(io.BytesIO(file_bytes))
+                sheet_default = (
+                    "chung_tu"
+                    if "chung_tu" in xl.sheet_names
+                    else ("kvct" if "kvct" in xl.sheet_names else xl.sheet_names[0])
+                )
+                raw = read_excel_fast(file_bytes, sheet_default)
+                norm_df = normalize_uploaded_df(raw)
+                st.session_state.voucher_df = norm_df
+                sync_vouchers_to_duckdb(norm_df)
+
+                layout_raw = None
+                if "so_do_tu_ngan" in xl.sheet_names:
+                    layout_raw = read_excel_fast(file_bytes, "so_do_tu_ngan")
+                restore_cabinet_map_from_layout_and_db(layout_raw)
+
+                st.session_state.source_filename = uploaded.name
+                st.session_state["_loaded_sig"] = file_sig
+                st.rerun()
+
+    with exp_col:
+        out_name = (
+            f"CAP_NHAT_{st.session_state.source_filename}"
+            if st.session_state.source_filename
+            else f"CHUNG_TU_{date.today().strftime('%Y%m%d')}.xlsx"
+        )
+        st.download_button(
+            "💾 Tải file về lưu PC (.xlsx)",
+            data=export_data_excel(
+                cur_df,
+                st.session_state.get("layout_df", pd.DataFrame(columns=LAYOUT_COLS)),
+                st.session_state.get("temp_cabinet_map", {}),
+                default_cols=int(st.session_state.get("cabinet_grid_cols", 2)),
+            ),
+            file_name=out_name,
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            type="primary",
+            use_container_width=True,
+        )
 
 tab_search, tab_binders = st.tabs([
     "🔍 Tra cứu & Mô phỏng vị trí",
