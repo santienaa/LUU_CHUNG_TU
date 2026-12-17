@@ -821,15 +821,14 @@ def render_visual_map(
     matched_pairs: set[tuple[str, str]] | None = None,
     num_cols_grid: int | None = None,
 ):
+    """Render sơ đồ bằng widget Streamlit thật để từng cuốn có thể được nhấp trực tiếp."""
     agg_map = query_sql(
         """
         SELECT
-            COALESCE("Tủ", 'Chưa phân tủ') AS tu,
-            COALESCE("Ngăn", 'Chưa phân ngăn') AS ngan,
-            CASE
-                WHEN TRIM(COALESCE("Tên Cuốn chứng từ", '')) = '' THEN '(Chưa đặt tên cuốn)'
-                ELSE TRIM("Tên Cuốn chứng từ")
-            END AS binder_show,
+            COALESCE(NULLIF(TRIM("Tủ"), ''), 'Chưa phân tủ') AS tu,
+            COALESCE(NULLIF(TRIM("Ngăn"), ''), 'Chưa phân ngăn') AS ngan,
+            CASE WHEN TRIM(COALESCE("Tên Cuốn chứng từ", '')) = ''
+                 THEN '(Chưa đặt tên cuốn)' ELSE TRIM("Tên Cuốn chứng từ") END AS binder_show,
             COUNT(DISTINCT "Số CT") AS so_ct_n,
             COUNT(*) AS dong_n
         FROM vouchers
@@ -838,244 +837,115 @@ def render_visual_map(
         """
     )
 
-    st.markdown(
-        textwrap.dedent("""
-        <style>
-        .cab-box {
-            border: 2px solid #cbd5e1;
-            border-radius: 12px;
-            padding: 14px;
-            margin-bottom: 14px;
-            background-color: #f8fafc;
-        }
-        .cab-box:hover, .cab-box-active:hover {
-            border-color: #2563eb;
-            background-color: #eff6ff;
-            box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.16);
-            transition: all .15s ease-in-out;
-        }
-        .cab-box-active {
-            border: 2.5px solid #d97706;
-            border-radius: 12px;
-            padding: 14px;
-            margin-bottom: 14px;
-            background-color: #fffbeb;
-            box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.2);
-        }
-        .cab-title {
-            font-size: 1.08rem;
-            font-weight: 700;
-            color: #0f172a;
-            margin-bottom: 10px;
-            text-align: center;
-            padding-bottom: 6px;
-            border-bottom: 1.5px solid #cbd5e1;
-        }
-        .drawer-table-grid {
-            display: grid;
-            gap: 8px;
-        }
-        .drawer-card {
-            border: 1.5px solid #94a3b8;
-            border-radius: 8px;
-            padding: 9px 11px;
-            background-color: #e2e8f0;
-        }
-        .drawer-card:hover, .drawer-card-active:hover {
-            border-color: #2563eb;
-            background-color: #dbeafe;
-            box-shadow: 0 3px 10px rgba(37, 99, 235, 0.18);
-            transition: all .15s ease-in-out;
-        }
-        .drawer-card-active {
-            border: 2.5px solid #dc2626;
-            border-radius: 8px;
-            padding: 9px 11px;
-            background-color: #fef2f2;
-            box-shadow: 0 4px 12px rgba(220, 38, 38, 0.16);
-        }
-        .binder-pill {
-            display: inline-block;
-            padding: 2px 7px;
-            margin: 3px 4px 0 0;
-            border-radius: 6px;
-            font-size: 0.8rem;
-            background-color: #ffffff;
-            color: #1e293b;
-            font-weight: 500;
-        }
-        .binder-pill:hover, .binder-pill-active:hover {
-            background-color: #bfdbfe;
-            color: #1d4ed8;
-            outline: 2px solid #60a5fa;
-            cursor: pointer;
-            transition: all .15s ease-in-out;
-        }
-        .binder-pill-active {
-            display: inline-block;
-            padding: 2px 7px;
-            margin: 3px 4px 0 0;
-            border-radius: 6px;
-            font-size: 0.8rem;
-            background-color: #fee2e2;
-            color: #991b1b;
-            border: 1px solid #ef4444;
-            font-weight: 700;
-        }
-        .badge-hit {
-            background-color: #dc2626;
-            color: #ffffff;
-            padding: 2px 6px;
-            border-radius: 999px;
-            font-size: 0.7rem;
-            font-weight: 700;
-            margin-left: 5px;
-        }
-        </style>
-        """),
-        unsafe_allow_html=True,
-    )
+    st.markdown("""
+    <style>
+    div[data-testid="stVerticalBlockBorderWrapper"]:has(.map-cabinet-marker:hover) {
+        border-color: #2563eb !important;
+        background: #eff6ff !important;
+        box-shadow: 0 0 0 3px rgba(37,99,235,.15) !important;
+    }
+    div[data-testid="stVerticalBlockBorderWrapper"]:has(.map-drawer-marker:hover) {
+        border-color: #2563eb !important;
+        background: #dbeafe !important;
+        box-shadow: 0 0 0 2px rgba(37,99,235,.18) !important;
+    }
+    .map-cabinet-marker {font-weight:800;text-align:center;padding:5px;}
+    .map-drawer-marker {font-weight:700;padding:4px 2px;}
+    div[data-testid="stButton"] button[kind="secondary"]:hover {
+        border-color:#2563eb !important;background:#dbeafe !important;color:#1d4ed8 !important;
+    }
+    </style>
+    """, unsafe_allow_html=True)
 
     cabs_db = set(agg_map["tu"].unique().tolist()) if not agg_map.empty else set()
     cabs_cfg = set(get_temp_cabinets())
     ldf = st.session_state.get("layout_df", pd.DataFrame(columns=LAYOUT_COLS))
     cabs_ldf = set(ldf["Tủ"].dropna().unique().tolist()) if not ldf.empty else set()
     cabs = sorted(cabs_db | cabs_cfg | cabs_ldf)
-
     if only_active_cab and active_cab:
         cabs = [c for c in cabs if c == active_cab]
-
     if not cabs:
         st.info("Chưa có dữ liệu vị trí Tủ – Ngăn để mô phỏng.")
         return
 
     base_cols_ui = max(1, int(num_cols_grid or st.session_state.get("cabinet_grid_cols", 2)))
     outer_cols = st.columns(min(2, len(cabs)))
-
     for idx, cab_name in enumerate(cabs):
         cab_sub = agg_map[agg_map["tu"] == cab_name] if not agg_map.empty else pd.DataFrame()
         cab_ldf = ldf[ldf["Tủ"].map(_norm_key) == _norm_key(cab_name)] if not ldf.empty else pd.DataFrame()
         is_cab_hit = active_cab is not None and cab_name == active_cab
-        box_cls = "cab-box-active" if is_cab_hit else "cab-box"
-
-        span_lookup: dict[str, tuple[int, int, int]] = {}
-        cab_grid_cols = base_cols_ui
-        if not cab_ldf.empty:
-            cab_grid_cols = max(
-                cab_grid_cols,
-                int(pd.to_numeric(cab_ldf["Số cột lưới"], errors="coerce").max() or base_cols_ui),
-            )
-            for _, lr in cab_ldf.iterrows():
-                d_lbl = str(lr.get("Ngăn", "") or "").strip()
-                if d_lbl and d_lbl != "Chưa phân ngăn":
-                    c1_p, c2_p, d_p = parse_drawer_span(d_lbl)
-                    c1_n = max(1, int(pd.to_numeric(lr.get("Cột", 1), errors="coerce") or 1))
-                    d_n = max(1, int(pd.to_numeric(lr.get("Dòng", 1), errors="coerce") or 1))
-                    c2_n = max(c1_n, int(c2_p or c1_n))
-                    if c1_p is not None and d_p is not None:
-                        c1_n, d_n = c1_p, d_p
-                    span_lookup[d_lbl] = (c1_n, c2_n, d_n)
-
-        cfg_drws = get_temp_drawers(cab_name)
-        ldf_drws = list(span_lookup.keys())
-        db_drws = sorted(cab_sub["ngan"].unique().tolist()) if not cab_sub.empty else []
-
-        ordered_drws: list[str] = []
-        for d in ldf_drws + cfg_drws + db_drws:
-            if d and d != "Chưa phân ngăn" and d not in ordered_drws:
-                ordered_drws.append(d)
-
-        if only_active_drw and (active_drw is not None or matched_pairs):
-            filtered_drws = []
-            for d_name in ordered_drws:
-                in_selected = is_cab_hit and active_drw is not None and d_name == active_drw
-                in_matched = matched_pairs is not None and (cab_name, d_name) in matched_pairs
-                if in_selected or in_matched:
-                    filtered_drws.append(d_name)
-            ordered_drws = filtered_drws
-
-        if only_active_drw and not ordered_drws:
-            continue
-
-        resolved_spans: list[tuple[int | None, int | None, int | None]] = []
-        for d in ordered_drws:
-            if d in span_lookup:
-                resolved_spans.append(span_lookup[d])
-            else:
-                c1_p, c2_p, d_p = parse_drawer_span(d)
-                resolved_spans.append((c1_p, c2_p, d_p))
-
-        explicit_cols = [max(c1, c2) for c1, c2, _ in resolved_spans if c1 is not None and c2 is not None]
-        explicit_rows = [r for _, _, r in resolved_spans if r is not None]
-        unplaced_count = sum(1 for c1, _, r in resolved_spans if c1 is None or r is None)
-        max_c = max([cab_grid_cols] + explicit_cols)
-        fallback_rows = max(1, math.ceil(unplaced_count / max_c)) if unplaced_count > 0 else 1
-        max_r = max([fallback_rows] + explicit_rows)
-
-        occupied: set[tuple[int, int]] = set()
-        for c1_v, c2_v, r_v in resolved_spans:
-            if c1_v is not None and c2_v is not None and r_v is not None:
-                for cc in range(c1_v, min(max_c, c2_v) + 1):
-                    occupied.add((cc, r_v))
-
-        free_slots = [
-            (c_i, r_i)
-            for r_i in range(1, max_r + 1)
-            for c_i in range(1, max_c + 1)
-            if (c_i, r_i) not in occupied
-        ]
-        free_iter = iter(free_slots)
-
-        cells_html = []
-        for drw_name, (c1_exp, c2_exp, r_exp) in zip(ordered_drws, resolved_spans):
-            if c1_exp is not None and c2_exp is not None and r_exp is not None:
-                c1_pos = min(max_c, c1_exp)
-                c2_pos = min(max_c, max(c1_pos, c2_exp))
-                r_pos = r_exp
-            else:
-                c1_pos, r_pos = next(free_iter, (1, 1))
-                c2_pos = c1_pos
-
-            grid_col_css = f"{c1_pos} / {c2_pos + 1}" if c2_pos > c1_pos else f"{c1_pos}"
-            display_drw_name, _ = split_drawer_name(drw_name)
-            if not display_drw_name:
-                display_drw_name = drw_name
-
-            drw_sub = cab_sub[cab_sub["ngan"] == drw_name] if not cab_sub.empty else pd.DataFrame()
-            is_drw_hit = is_cab_hit and active_drw is not None and drw_name == active_drw
-            drw_cls = "drawer-card-active" if is_drw_hit else "drawer-card"
-            hit_badge = '<span class="badge-hit">VỊ TRÍ CHỨNG TỪ</span>' if is_drw_hit else ""
-
-            pills = []
-            if not drw_sub.empty:
-                for _, b_row in drw_sub.iterrows():
-                    b_name = b_row["binder_show"]
-                    is_b_hit = is_drw_hit and active_binder is not None and b_name == active_binder
-                    p_cls = "binder-pill-active" if is_b_hit else "binder-pill"
-                    mark = "📍 " if is_b_hit else "📘 "
-                    pills.append(
-                        f'<span class="{p_cls}">{mark}{b_name} ({int(b_row["so_ct_n"])} Số CT)</span>'
-                    )
-            else:
-                pills.append('<span class="binder-pill" style="color:#64748b;">(Trống)</span>')
-
-            cells_html.append(
-                f'<div class="{drw_cls}" style="grid-column:{grid_col_css};grid-row:{r_pos};">'
-                f'<div style="font-weight:700;color:#0f172a;">🗄️ {display_drw_name}{hit_badge}</div>'
-                f'<div style="margin-top:6px;">{"".join(pills)}</div>'
-                f"</div>"
-            )
-
-        cab_html = (
-            f'<div class="{box_cls}">'
-            f'<div class="cab-title">🚪 {cab_name}</div>'
-            f'<div class="drawer-table-grid" style="grid-template-columns:repeat({max_c}, minmax(0, 1fr));">'
-            f'{"".join(cells_html)}'
-            f"</div>"
-            f"</div>"
-        )
         with outer_cols[idx % len(outer_cols)]:
-            st.markdown(cab_html, unsafe_allow_html=True)
+            with st.container(border=True):
+                st.markdown(f'<div class="map-cabinet-marker">🗄️ {cab_name}</div>', unsafe_allow_html=True)
+                span_lookup = {}
+                cab_grid_cols = base_cols_ui
+                if not cab_ldf.empty:
+                    cab_grid_cols = max(cab_grid_cols, int(pd.to_numeric(cab_ldf["Số cột lưới"], errors="coerce").max() or base_cols_ui))
+                    for _, lr in cab_ldf.iterrows():
+                        dn = str(lr.get("Ngăn", "") or "").strip()
+                        if dn and dn != "Chưa phân ngăn":
+                            c1, c2, rr = parse_drawer_span(dn)
+                            c1 = max(1, int(pd.to_numeric(lr.get("Cột", 1), errors="coerce") or 1))
+                            rr = max(1, int(pd.to_numeric(lr.get("Dòng", 1), errors="coerce") or 1))
+                            c2 = max(c1, int(c2 or c1))
+                            span_lookup[dn] = (c1, c2, rr)
+
+                cfg_drws = get_temp_drawers(cab_name)
+                db_drws = sorted(cab_sub["ngan"].unique().tolist()) if not cab_sub.empty else []
+                ordered = []
+                for d in list(span_lookup) + cfg_drws + db_drws:
+                    if d and d != "Chưa phân ngăn" and d not in ordered:
+                        ordered.append(d)
+                if only_active_drw and (active_drw is not None or matched_pairs):
+                    ordered = [d for d in ordered if (is_cab_hit and d == active_drw) or (matched_pairs and (cab_name, d) in matched_pairs)]
+                if not ordered:
+                    st.caption("Tủ chưa có ngăn.")
+                    continue
+
+                # Giữ vị trí dòng/cột đã khai báo; các ngăn chưa có tọa độ được xếp vào ô trống.
+                spans = [span_lookup.get(d, (*parse_drawer_span(d)[:2], parse_drawer_span(d)[2])) for d in ordered]
+                explicit_cols = [max(a, b) for a, b, _ in spans if a is not None and b is not None]
+                explicit_rows = [r for _, _, r in spans if r is not None]
+                unplaced = sum(1 for a, _, r in spans if a is None or r is None)
+                max_c = max([cab_grid_cols] + explicit_cols)
+                max_r = max([1] + explicit_rows + [math.ceil(unplaced / max_c) if unplaced else 1])
+                occupied = set()
+                for a, b, rr in spans:
+                    if a is not None and b is not None and rr is not None:
+                        for cc in range(a, b + 1): occupied.add((cc, rr))
+                free = iter([(cc, rr) for rr in range(1, max_r + 1) for cc in range(1, max_c + 1) if (cc, rr) not in occupied])
+                placements = []
+                for d, (a, b, rr) in zip(ordered, spans):
+                    if a is None or rr is None:
+                        a, rr = next(free, (1, 1)); b = a
+                    placements.append((d, a, b or a, rr))
+
+                for row_num in range(1, max_r + 1):
+                    row_cols = st.columns(max_c)
+                    for d_name, c1, c2, r_pos in placements:
+                        if r_pos != row_num:
+                            continue
+                        col_idx = min(max(c1 - 1, 0), max_c - 1)
+                        with row_cols[col_idx]:
+                            with st.container(border=True):
+                                display_name, _ = split_drawer_name(d_name)
+                                if not display_name: display_name = d_name
+                                is_drw_hit = is_cab_hit and active_drw == d_name
+                                st.markdown(f'<div class="map-drawer-marker">🗄️ {display_name}</div>', unsafe_allow_html=True)
+                                dsub = cab_sub[cab_sub["ngan"] == d_name] if not cab_sub.empty else pd.DataFrame()
+                                if dsub.empty:
+                                    st.caption("(Trống)")
+                                else:
+                                    for _, brow in dsub.iterrows():
+                                        bname = str(brow["binder_show"])
+                                        bkey = f"map_binder_{idx}_{abs(hash((cab_name,d_name,bname)))}"
+                                        is_selected = st.session_state.get("selected_map_binder") == bname
+                                        label = f"📍 {bname} ({int(brow['so_ct_n'])} Số CT)" if is_selected else f"📘 {bname} ({int(brow['so_ct_n'])} Số CT)"
+                                        if st.button(label, key=bkey, use_container_width=True, type="primary" if is_selected else "secondary"):
+                                            st.session_state.selected_map_binder = bname
+                                            st.session_state.selected_map_cabinet = cab_name
+                                            st.session_state.selected_map_drawer = d_name
+
 
 
 # ==========================================
@@ -1175,52 +1045,27 @@ tab_search, tab_binders = st.tabs([
 # ------------------------------------------
 with tab_search:
     st.subheader("Nhập / chọn thông tin lọc theo từng cột")
-
     if not cur_df.empty:
-        loai_rows = query_sql(
-            """
-            SELECT DISTINCT TRIM("Loại Chứng từ") AS v
-            FROM vouchers
-            WHERE TRIM(COALESCE("Loại Chứng từ", '')) <> ''
-            ORDER BY 1
-            """
-        )
-        cuon_rows = query_sql(
-            """
-            SELECT DISTINCT TRIM("Tên Cuốn chứng từ") AS v
-            FROM vouchers
-            WHERE TRIM(COALESCE("Tên Cuốn chứng từ", '')) <> ''
-            ORDER BY 1
-            """
-        )
+        loai_rows = query_sql("""SELECT DISTINCT TRIM("Loại Chứng từ") AS v FROM vouchers WHERE TRIM(COALESCE("Loại Chứng từ", '')) <> '' ORDER BY 1""")
+        cuon_rows = query_sql("""SELECT DISTINCT TRIM("Tên Cuốn chứng từ") AS v FROM vouchers WHERE TRIM(COALESCE("Tên Cuốn chứng từ", '')) <> '' ORDER BY 1""")
         loai_options = ["Tất cả"] + loai_rows["v"].tolist()
         cuon_options = ["Tất cả"] + cuon_rows["v"].tolist()
     else:
-        loai_options = ["Tất cả"]
-        cuon_options = ["Tất cả"]
+        loai_options = cuon_options = ["Tất cả"]
 
     f1, f2, f3_from, f3_to, f4 = st.columns([1.2, 1.4, 1.0, 1.0, 1.5])
-    with f1:
-        f_so_ct = st.text_input("Số CT", placeholder="Ví dụ: BC00001/01", key="search_so_ct")
-    with f2:
-        f_loai_ct = st.selectbox("Loại Chứng từ", options=loai_options, index=0, key="search_loai_ct")
-    with f3_from:
-        f_tu_ngay = st.text_input("Từ ngày", placeholder="01/01/2026", key="search_tu_ngay")
-    with f3_to:
-        f_den_ngay = st.text_input("Đến ngày", placeholder="31/01/2026", key="search_den_ngay")
-    with f4:
-        f_cuon = st.selectbox("Tên Cuốn chứng từ", options=cuon_options, index=0, key="search_cuon")
+    with f1: f_so_ct = st.text_input("Số CT", placeholder="Ví dụ: BC00001/01", key="search_so_ct")
+    with f2: f_loai_ct = st.selectbox("Loại Chứng từ", loai_options, key="search_loai_ct")
+    with f3_from: f_tu_ngay = st.text_input("Từ ngày", placeholder="01/01/2026", key="search_tu_ngay")
+    with f3_to: f_den_ngay = st.text_input("Đến ngày", placeholder="31/01/2026", key="search_den_ngay")
+    with f4: f_cuon = st.selectbox("Tên Cuốn chứng từ", cuon_options, key="search_cuon")
 
-    opt_col1, opt_col2 = st.columns([1.0, 3.0])
-    with opt_col1:
-        show_all = st.checkbox("Hiện toàn bộ sơ đồ", value=True, key="show_all_map")
-    with opt_col2:
-        search_clicked = st.button("🔍 TRA CỨU", type="primary", use_container_width=True, key="btn_run_search")
+    o1, o2 = st.columns([1, 1])
+    with o1: show_all = st.checkbox("Hiện toàn bộ sơ đồ", value=True, key="show_all_map")
+    with o2: search_clicked = st.button("🔍 TRA CỨU", type="primary", use_container_width=True, key="btn_run_search")
 
     if search_clicked:
-        result_df, has_filter, date_err = filter_by_columns_duckdb(
-            f_so_ct, f_loai_ct, f_tu_ngay, f_den_ngay, f_cuon
-        )
+        result_df, has_filter, date_err = filter_by_columns_duckdb(f_so_ct, f_loai_ct, f_tu_ngay, f_den_ngay, f_cuon)
         st.session_state.search_result_df = result_df
         st.session_state.search_has_filter = has_filter
         st.session_state.search_date_err = date_err
@@ -1237,105 +1082,52 @@ with tab_search:
     hit_df = st.session_state.search_result_df
     date_err = st.session_state.search_date_err
     has_filter = st.session_state.search_has_filter
-
-    # Sơ đồ toàn bộ độc lập với nút Tra cứu; nếu đã tra cứu thì đánh dấu vị trí khớp.
     has_valid_hits = st.session_state.search_executed and has_filter and not date_err and not hit_df.empty
-    if show_all or has_valid_hits:
-        if show_all:
-            st.subheader("🗺️ Sơ đồ lưu trữ toàn bộ")
-        else:
-            st.subheader("🗺️ Sơ đồ vị trí khớp điều kiện tra cứu")
-        active_cab = active_drw = None
-        if has_valid_hits:
-            pos_tmp = hit_df.copy()
-            pos_tmp["Tủ"] = pos_tmp["Tủ"].fillna("Chưa phân tủ")
-            pos_tmp["Ngăn"] = pos_tmp["Ngăn"].fillna("Chưa phân ngăn")
-            first = pos_tmp.iloc[0]
-            active_cab, active_drw = str(first["Tủ"]), str(first["Ngăn"])
-        render_visual_map(active_cab=active_cab, active_drw=active_drw)
 
-    if not st.session_state.search_executed:
-        st.info("Nhập điều kiện lọc rồi nhấn **TRA CỨU**. Sơ đồ toàn bộ có thể bật/tắt độc lập bằng tùy chọn phía trên.")
-    elif date_err:
+    if st.session_state.search_executed and date_err:
         st.error(date_err)
-    elif not has_filter:
+    elif st.session_state.search_executed and not has_filter:
         st.warning("Bạn chưa nhập hoặc chọn điều kiện lọc. Hãy nhập ít nhất một điều kiện rồi nhấn TRA CỨU.")
-    elif hit_df.empty:
+    elif st.session_state.search_executed and has_filter and hit_df.empty:
         st.warning("Không tìm thấy chứng từ nào khớp với điều kiện lọc hiện tại.")
-    else:
-        n_rows_hit = len(hit_df)
-        n_ct_hit = hit_df["Số CT"].nunique()
-        st.success(f"Tìm thấy **{n_rows_hit:,}** dòng thuộc **{n_ct_hit:,}** Số CT.")
 
-        con = get_db_conn()
-        con.register("_hit_tmp", hit_df)
-        pos_grp = con.execute(
-            """
-            SELECT
-                CASE WHEN TRIM(COALESCE("Tên Cuốn chứng từ", '')) = '' THEN '(Chưa đặt tên cuốn)'
-                     ELSE TRIM("Tên Cuốn chứng từ") END AS _cuon_label,
-                COALESCE("Tủ", 'Chưa phân tủ') AS "Tủ",
-                COALESCE("Ngăn", 'Chưa phân ngăn') AS "Ngăn",
-                COUNT(DISTINCT "Số CT") AS so_ct_n,
-                COUNT(*) AS dong_n
-            FROM _hit_tmp
-            GROUP BY 1, 2, 3
-            ORDER BY 1, 2, 3
-            """
-        ).df()
-        con.unregister("_hit_tmp")
-
-        st.markdown("**Các cuốn chứng từ trong kết quả — nhấp vào tên cuốn để xem danh sách chứng từ:**")
-        binder_cols = st.columns(3)
-        for i, bname in enumerate(pos_grp["_cuon_label"].drop_duplicates().tolist()):
-            with binder_cols[i % 3]:
-                if st.button(f"📘 {bname}", key=f"hit_binder_{i}_{hash(bname)}", use_container_width=True):
-                    st.session_state.selected_map_binder = bname
+    # Bản đồ toàn bộ không phụ thuộc nút TRA CỨU; nếu không bật thì chỉ dựng khi đã có kết quả.
+    if show_all or has_valid_hits:
+        st.subheader("🗺️ Sơ đồ lưu trữ" if show_all else "🗺️ Sơ đồ vị trí khớp điều kiện tra cứu")
+        render_visual_map()
 
         selected_binder = st.session_state.get("selected_map_binder")
         if selected_binder:
-            detail_df = hit_df.copy()
-            detail_df["_binder_label"] = detail_df["Tên Cuốn chứng từ"].fillna("").astype(str).str.strip()
-            detail_df.loc[detail_df["_binder_label"] == "", "_binder_label"] = "(Chưa đặt tên cuốn)"
-            detail_df = detail_df[detail_df["_binder_label"] == selected_binder]
+            source_df = hit_df if has_valid_hits else cur_df
+            detail = source_df.copy()
+            detail["_binder_label"] = detail["Tên Cuốn chứng từ"].fillna("").astype(str).str.strip()
+            detail.loc[detail["_binder_label"] == "", "_binder_label"] = "(Chưa đặt tên cuốn)"
+            detail = detail[detail["_binder_label"] == selected_binder]
+            st.divider()
             st.subheader(f"📋 Chứng từ trong cuốn: {selected_binder}")
-            st.dataframe(detail_df[STANDARD_COLS], use_container_width=True, hide_index=True)
+            if detail.empty:
+                st.info("Cuốn này không có chứng từ thuộc điều kiện tra cứu hiện tại.")
+            else:
+                st.caption(f"Có **{len(detail):,}** dòng chứng từ trong cuốn.")
+                st.dataframe(detail[STANDARD_COLS], use_container_width=True, hide_index=True)
 
+    if not st.session_state.search_executed:
+        st.info("Nhập điều kiện lọc rồi nhấn **TRA CỨU**. Tùy chọn Hiện toàn bộ sơ đồ hoạt động độc lập.")
+    elif has_valid_hits:
+        st.success(f"Tìm thấy **{len(hit_df):,}** dòng thuộc **{hit_df['Số CT'].nunique():,}** Số CT.")
         st.subheader("📋 Danh sách chứng từ tìm được")
+        n_rows_hit = len(hit_df)
         pg1, pg2, pg3 = st.columns([1.2, 1.0, 2.8])
         with pg1:
-            rows_per_page = int(st.number_input(
-                "Số dòng hiển thị mỗi trang:", min_value=1, max_value=max(1, n_rows_hit),
-                value=min(100, n_rows_hit), step=50, key="search_rows_per_page"
-            ))
+            rows_per_page = int(st.number_input("Số dòng hiển thị mỗi trang:", min_value=1, max_value=max(1,n_rows_hit), value=min(100,n_rows_hit), step=50, key="search_rows_per_page"))
         total_pages = max(1, math.ceil(n_rows_hit / rows_per_page))
         with pg2:
-            page_num = int(st.selectbox(
-                "Chọn trang:", options=list(range(1, total_pages + 1)), index=0,
-                key=f"search_page_num_{rows_per_page}_{n_rows_hit}"
-            ))
-        start_idx = (page_num - 1) * rows_per_page
-        end_idx = min(start_idx + rows_per_page, n_rows_hit)
+            page_num = int(st.selectbox("Chọn trang:", list(range(1,total_pages+1)), key=f"search_page_num_{rows_per_page}_{n_rows_hit}"))
+        start_idx = (page_num-1)*rows_per_page
+        end_idx = min(start_idx+rows_per_page,n_rows_hit)
         with pg3:
-            st.caption(f"Trang **{page_num}/{total_pages}** — Hiển thị dòng **{start_idx + 1:,} – {end_idx:,}** / **{n_rows_hit:,}** dòng.")
+            st.caption(f"Trang **{page_num}/{total_pages}** — Hiển thị dòng **{start_idx+1:,} – {end_idx:,}** / **{n_rows_hit:,}** dòng.")
         st.dataframe(hit_df[STANDARD_COLS].iloc[start_idx:end_idx], use_container_width=True, hide_index=True)
-
-    # Chọn cuốn trực tiếp trong danh mục sơ đồ toàn bộ cũng mở danh sách chứng từ tương ứng.
-    if show_all and not cur_df.empty:
-        all_binders = sorted(x for x in cur_df["Tên Cuốn chứng từ"].fillna("").astype(str).str.strip().unique() if x)
-        if all_binders:
-            st.divider()
-            st.markdown("**Chọn một cuốn trên sơ đồ để xem danh sách chứng từ trong cuốn:**")
-            all_bcols = st.columns(4)
-            for i, bname in enumerate(all_binders):
-                with all_bcols[i % 4]:
-                    if st.button(f"📘 {bname}", key=f"all_map_binder_{i}", use_container_width=True):
-                        st.session_state.selected_map_binder = bname
-            chosen = st.session_state.get("selected_map_binder")
-            if chosen in all_binders:
-                st.subheader(f"📋 Danh sách chứng từ trong cuốn: {chosen}")
-                detail = cur_df[cur_df["Tên Cuốn chứng từ"].fillna("").astype(str).str.strip() == chosen]
-                st.dataframe(detail[STANDARD_COLS], use_container_width=True, hide_index=True)
 
 # ------------------------------------------
 # TAB 2: ĐẶT TÊN CUỐN, TẠO TỦ – NGĂN & GÁN VỊ TRÍ
