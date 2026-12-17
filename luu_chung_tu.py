@@ -820,6 +820,7 @@ def render_visual_map(
     only_active_drw: bool = False,
     matched_pairs: set[tuple[str, str]] | None = None,
     num_cols_grid: int | None = None,
+    highlight_binders: set[str] | None = None,
 ):
     """Render sơ đồ bằng widget Streamlit thật để từng cuốn có thể được nhấp trực tiếp."""
     agg_map = query_sql(
@@ -851,6 +852,23 @@ def render_visual_map(
     }
     .map-cabinet-marker {font-weight:800;text-align:center;padding:5px;}
     .map-drawer-marker {font-weight:700;padding:4px 2px;}
+    /* Các cuốn trong kết quả tra cứu được tô nổi bật; nhãn cuốn luôn nằm trên một dòng. */
+    div[class*="st-key-map_binder_"] button {
+        white-space: nowrap !important;
+        overflow: hidden !important;
+        text-overflow: ellipsis !important;
+        min-height: 2rem !important;
+        height: 2rem !important;
+        padding: 0.15rem 0.35rem !important;
+        line-height: 1.2 !important;
+        font-size: 0.78rem !important;
+    }
+    div[class*="st-key-map_binder_"] button p {
+        white-space: nowrap !important;
+        overflow: hidden !important;
+        text-overflow: ellipsis !important;
+        margin: 0 !important;
+    }
     div[data-testid="stButton"] button[kind="secondary"]:hover {
         border-color:#2563eb !important;background:#dbeafe !important;color:#1d4ed8 !important;
     }
@@ -939,9 +957,16 @@ def render_visual_map(
                                     for _, brow in dsub.iterrows():
                                         bname = str(brow["binder_show"])
                                         bkey = f"map_binder_{idx}_{abs(hash((cab_name,d_name,bname)))}"
-                                        is_selected = st.session_state.get("selected_map_binder") == bname
-                                        label = f"📍 {bname} ({int(brow['so_ct_n'])} Số CT)" if is_selected else f"📘 {bname} ({int(brow['so_ct_n'])} Số CT)"
-                                        if st.button(label, key=bkey, use_container_width=True, type="primary" if is_selected else "secondary"):
+                                        is_selected = (
+                                            st.session_state.get("selected_map_binder") == bname
+                                            and st.session_state.get("selected_map_cabinet") == cab_name
+                                            and st.session_state.get("selected_map_drawer") == d_name
+                                        )
+                                        is_search_match = highlight_binders is not None and bname in highlight_binders
+                                        # Giữ nhãn cuốn gọn trên một dòng; số chứng từ vẫn được thể hiện.
+                                        label = f"📍 {bname} · {int(brow['so_ct_n'])} CT" if is_selected else f"📘 {bname} · {int(brow['so_ct_n'])} CT"
+                                        button_type = "primary" if (is_selected or is_search_match) else "secondary"
+                                        if st.button(label, key=bkey, use_container_width=True, type=button_type, help=f"{bname} — {int(brow['so_ct_n'])} Số CT"):
                                             st.session_state.selected_map_binder = bname
                                             st.session_state.selected_map_cabinet = cab_name
                                             st.session_state.selected_map_drawer = d_name
@@ -1071,6 +1096,8 @@ with tab_search:
         st.session_state.search_date_err = date_err
         st.session_state.search_executed = True
         st.session_state.selected_map_binder = None
+        st.session_state.selected_map_cabinet = None
+        st.session_state.selected_map_drawer = None
 
     if "search_result_df" not in st.session_state:
         st.session_state.search_result_df = pd.DataFrame(columns=STANDARD_COLS + ["_iso_date"])
@@ -1078,6 +1105,8 @@ with tab_search:
         st.session_state.search_date_err = None
         st.session_state.search_executed = False
         st.session_state.selected_map_binder = None
+        st.session_state.selected_map_cabinet = None
+        st.session_state.selected_map_drawer = None
 
     hit_df = st.session_state.search_result_df
     date_err = st.session_state.search_date_err
@@ -1094,7 +1123,12 @@ with tab_search:
     # Bản đồ toàn bộ không phụ thuộc nút TRA CỨU; nếu không bật thì chỉ dựng khi đã có kết quả.
     if show_all or has_valid_hits:
         st.subheader("🗺️ Sơ đồ lưu trữ" if show_all else "🗺️ Sơ đồ vị trí khớp điều kiện tra cứu")
-        render_visual_map()
+        matched_binders = None
+        if has_valid_hits:
+            matched_binders = set(
+                hit_df["Tên Cuốn chứng từ"].fillna("").astype(str).str.strip().replace("", "(Chưa đặt tên cuốn)").unique().tolist()
+            )
+        render_visual_map(highlight_binders=matched_binders)
 
         selected_binder = st.session_state.get("selected_map_binder")
         if selected_binder:
@@ -1102,7 +1136,13 @@ with tab_search:
             detail = source_df.copy()
             detail["_binder_label"] = detail["Tên Cuốn chứng từ"].fillna("").astype(str).str.strip()
             detail.loc[detail["_binder_label"] == "", "_binder_label"] = "(Chưa đặt tên cuốn)"
-            detail = detail[detail["_binder_label"] == selected_binder]
+            detail["_cabinet_label"] = detail["Tủ"].fillna("").astype(str).str.strip().replace("", "Chưa phân tủ")
+            detail["_drawer_label"] = detail["Ngăn"].fillna("").astype(str).str.strip().replace("", "Chưa phân ngăn")
+            detail = detail[
+                (detail["_binder_label"] == selected_binder)
+                & (detail["_cabinet_label"] == str(st.session_state.get("selected_map_cabinet")))
+                & (detail["_drawer_label"] == str(st.session_state.get("selected_map_drawer")))
+            ]
             st.divider()
             st.subheader(f"📋 Chứng từ trong cuốn: {selected_binder}")
             if detail.empty:
