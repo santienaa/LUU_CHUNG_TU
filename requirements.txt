@@ -5,4 +5,5 @@ duckdb
 pyarrow
 python-calamine
 streamlit-sortables
-
+gspread
+google-auth
