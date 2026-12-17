@@ -822,7 +822,16 @@ def render_visual_map(
     num_cols_grid: int | None = None,
     highlight_binders: set[str] | None = None,
 ):
-    """Render sơ đồ bằng widget Streamlit thật để từng cuốn có thể được nhấp trực tiếp."""
+    """Sơ đồ Tủ/Ngăn có thể kéo thả cuốn giữa các ngăn; thay đổi được ghi vào dữ liệu chứng từ."""
+    try:
+        from streamlit_sortables import sort_items
+    except ImportError:
+        st.error(
+            "Chưa cài thư viện kéo-thả. Hãy thêm `streamlit-sortables` vào requirements.txt "
+            "và triển khai lại ứng dụng."
+        )
+        return
+
     agg_map = query_sql(
         """
         SELECT
@@ -830,147 +839,152 @@ def render_visual_map(
             COALESCE(NULLIF(TRIM("Ngăn"), ''), 'Chưa phân ngăn') AS ngan,
             CASE WHEN TRIM(COALESCE("Tên Cuốn chứng từ", '')) = ''
                  THEN '(Chưa đặt tên cuốn)' ELSE TRIM("Tên Cuốn chứng từ") END AS binder_show,
-            COUNT(DISTINCT "Số CT") AS so_ct_n,
-            COUNT(*) AS dong_n
+            COUNT(DISTINCT "Số CT") AS so_ct_n
         FROM vouchers
         GROUP BY 1, 2, 3
         ORDER BY 1, 2, 3
         """
     )
 
-    st.markdown("""
-    <style>
-    div[data-testid="stVerticalBlockBorderWrapper"]:has(.map-cabinet-marker:hover) {
-        border-color: #2563eb !important;
-        background: #eff6ff !important;
-        box-shadow: 0 0 0 3px rgba(37,99,235,.15) !important;
-    }
-    div[data-testid="stVerticalBlockBorderWrapper"]:has(.map-drawer-marker:hover) {
-        border-color: #2563eb !important;
-        background: #dbeafe !important;
-        box-shadow: 0 0 0 2px rgba(37,99,235,.18) !important;
-    }
-    .map-cabinet-marker {font-weight:800;text-align:center;padding:5px;}
-    .map-drawer-marker {font-weight:700;padding:4px 2px;}
-    /* Các cuốn trong kết quả tra cứu được tô nổi bật; nhãn cuốn luôn nằm trên một dòng. */
-    div[class*="st-key-map_binder_"] button {
-        white-space: nowrap !important;
-        overflow: hidden !important;
-        text-overflow: ellipsis !important;
-        min-height: 2rem !important;
-        height: 2rem !important;
-        padding: 0.15rem 0.35rem !important;
-        line-height: 1.2 !important;
-        font-size: 0.78rem !important;
-    }
-    div[class*="st-key-map_binder_"] button p {
-        white-space: nowrap !important;
-        overflow: hidden !important;
-        text-overflow: ellipsis !important;
-        margin: 0 !important;
-    }
-    div[data-testid="stButton"] button[kind="secondary"]:hover {
-        border-color:#2563eb !important;background:#dbeafe !important;color:#1d4ed8 !important;
-    }
-    </style>
-    """, unsafe_allow_html=True)
-
-    cabs_db = set(agg_map["tu"].unique().tolist()) if not agg_map.empty else set()
-    cabs_cfg = set(get_temp_cabinets())
     ldf = st.session_state.get("layout_df", pd.DataFrame(columns=LAYOUT_COLS))
-    cabs_ldf = set(ldf["Tủ"].dropna().unique().tolist()) if not ldf.empty else set()
-    cabs = sorted(cabs_db | cabs_cfg | cabs_ldf)
+    cab_names = sorted(
+        set(agg_map["tu"].tolist() if not agg_map.empty else [])
+        | set(get_temp_cabinets())
+        | set(ldf["Tủ"].dropna().astype(str).tolist() if not ldf.empty else [])
+    )
     if only_active_cab and active_cab:
-        cabs = [c for c in cabs if c == active_cab]
-    if not cabs:
+        cab_names = [c for c in cab_names if c == active_cab]
+    if not cab_names:
         st.info("Chưa có dữ liệu vị trí Tủ – Ngăn để mô phỏng.")
         return
 
-    base_cols_ui = max(1, int(num_cols_grid or st.session_state.get("cabinet_grid_cols", 2)))
-    outer_cols = st.columns(min(2, len(cabs)))
-    for idx, cab_name in enumerate(cabs):
-        cab_sub = agg_map[agg_map["tu"] == cab_name] if not agg_map.empty else pd.DataFrame()
-        cab_ldf = ldf[ldf["Tủ"].map(_norm_key) == _norm_key(cab_name)] if not ldf.empty else pd.DataFrame()
-        is_cab_hit = active_cab is not None and cab_name == active_cab
-        with outer_cols[idx % len(outer_cols)]:
-            with st.container(border=True):
-                st.markdown(f'<div class="map-cabinet-marker">🗄️ {cab_name}</div>', unsafe_allow_html=True)
-                span_lookup = {}
-                cab_grid_cols = base_cols_ui
-                if not cab_ldf.empty:
-                    cab_grid_cols = max(cab_grid_cols, int(pd.to_numeric(cab_ldf["Số cột lưới"], errors="coerce").max() or base_cols_ui))
-                    for _, lr in cab_ldf.iterrows():
-                        dn = str(lr.get("Ngăn", "") or "").strip()
-                        if dn and dn != "Chưa phân ngăn":
-                            c1, c2, rr = parse_drawer_span(dn)
-                            c1 = max(1, int(pd.to_numeric(lr.get("Cột", 1), errors="coerce") or 1))
-                            rr = max(1, int(pd.to_numeric(lr.get("Dòng", 1), errors="coerce") or 1))
-                            c2 = max(c1, int(c2 or c1))
-                            span_lookup[dn] = (c1, c2, rr)
+    # Mỗi container tương ứng một ngăn. Mã định danh nội bộ tách biệt với tên hiển thị,
+    # tránh lỗi khi tên cuốn có ký tự đặc biệt hoặc trùng tên ở các vị trí khác nhau.
+    containers = []
+    container_meta = {}
+    binder_location = {}
+    for cab in cab_names:
+        cab_rows = agg_map[agg_map["tu"] == cab] if not agg_map.empty else pd.DataFrame()
+        cab_layout = ldf[ldf["Tủ"].astype(str).map(_norm_key) == _norm_key(cab)] if not ldf.empty else pd.DataFrame()
+        drawers = []
+        if not cab_layout.empty:
+            drawers.extend(cab_layout["Ngăn"].dropna().astype(str).tolist())
+        drawers.extend(get_temp_drawers(cab))
+        if not cab_rows.empty:
+            drawers.extend(cab_rows["ngan"].astype(str).tolist())
+        drawers = list(dict.fromkeys(d for d in drawers if d and d != "Chưa phân ngăn"))
 
-                cfg_drws = get_temp_drawers(cab_name)
-                db_drws = sorted(cab_sub["ngan"].unique().tolist()) if not cab_sub.empty else []
-                ordered = []
-                for d in list(span_lookup) + cfg_drws + db_drws:
-                    if d and d != "Chưa phân ngăn" and d not in ordered:
-                        ordered.append(d)
-                if only_active_drw and (active_drw is not None or matched_pairs):
-                    ordered = [d for d in ordered if (is_cab_hit and d == active_drw) or (matched_pairs and (cab_name, d) in matched_pairs)]
-                if not ordered:
-                    st.caption("Tủ chưa có ngăn.")
+        for drawer in drawers:
+            if only_active_drw and (active_drw is not None or matched_pairs):
+                if not ((cab == active_cab and drawer == active_drw) or (matched_pairs and (cab, drawer) in matched_pairs)):
                     continue
+            drows = cab_rows[cab_rows["ngan"] == drawer] if not cab_rows.empty else pd.DataFrame()
+            tokens = []
+            for _, row in drows.iterrows():
+                binder_name = str(row["binder_show"])
+                # Token duy nhất dù trùng tên cuốn ở vị trí khác nhau.
+                token = f"{len(container_meta)}::{len(tokens)}::{binder_name}"
+                tokens.append(token)
+                binder_location[token] = (binder_name, cab, drawer)
+            header = f"🗄️ {cab}  /  🚪 {split_drawer_name(drawer)[0] or drawer}"
+            containers.append({"header": header, "items": tokens})
+            container_meta[header] = (cab, drawer)
 
-                # Giữ vị trí dòng/cột đã khai báo; các ngăn chưa có tọa độ được xếp vào ô trống.
-                spans = [span_lookup.get(d, (*parse_drawer_span(d)[:2], parse_drawer_span(d)[2])) for d in ordered]
-                explicit_cols = [max(a, b) for a, b, _ in spans if a is not None and b is not None]
-                explicit_rows = [r for _, _, r in spans if r is not None]
-                unplaced = sum(1 for a, _, r in spans if a is None or r is None)
-                max_c = max([cab_grid_cols] + explicit_cols)
-                max_r = max([1] + explicit_rows + [math.ceil(unplaced / max_c) if unplaced else 1])
-                occupied = set()
-                for a, b, rr in spans:
-                    if a is not None and b is not None and rr is not None:
-                        for cc in range(a, b + 1): occupied.add((cc, rr))
-                free = iter([(cc, rr) for rr in range(1, max_r + 1) for cc in range(1, max_c + 1) if (cc, rr) not in occupied])
-                placements = []
-                for d, (a, b, rr) in zip(ordered, spans):
-                    if a is None or rr is None:
-                        a, rr = next(free, (1, 1)); b = a
-                    placements.append((d, a, b or a, rr))
+    if not containers:
+        st.info("Không có ngăn phù hợp để hiển thị.")
+        return
 
-                for row_num in range(1, max_r + 1):
-                    row_cols = st.columns(max_c)
-                    for d_name, c1, c2, r_pos in placements:
-                        if r_pos != row_num:
-                            continue
-                        col_idx = min(max(c1 - 1, 0), max_c - 1)
-                        with row_cols[col_idx]:
-                            with st.container(border=True):
-                                display_name, _ = split_drawer_name(d_name)
-                                if not display_name: display_name = d_name
-                                is_drw_hit = is_cab_hit and active_drw == d_name
-                                st.markdown(f'<div class="map-drawer-marker">🗄️ {display_name}</div>', unsafe_allow_html=True)
-                                dsub = cab_sub[cab_sub["ngan"] == d_name] if not cab_sub.empty else pd.DataFrame()
-                                if dsub.empty:
-                                    st.caption("(Trống)")
-                                else:
-                                    for _, brow in dsub.iterrows():
-                                        bname = str(brow["binder_show"])
-                                        bkey = f"map_binder_{idx}_{abs(hash((cab_name,d_name,bname)))}"
-                                        is_selected = (
-                                            st.session_state.get("selected_map_binder") == bname
-                                            and st.session_state.get("selected_map_cabinet") == cab_name
-                                            and st.session_state.get("selected_map_drawer") == d_name
-                                        )
-                                        is_search_match = highlight_binders is not None and bname in highlight_binders
-                                        # Giữ nhãn cuốn gọn trên một dòng; số chứng từ vẫn được thể hiện.
-                                        label = f"📍 {bname} · {int(brow['so_ct_n'])} CT" if is_selected else f"📘 {bname} · {int(brow['so_ct_n'])} CT"
-                                        button_type = "primary" if (is_selected or is_search_match) else "secondary"
-                                        if st.button(label, key=bkey, use_container_width=True, type=button_type, help=f"{bname} — {int(brow['so_ct_n'])} Số CT"):
-                                            st.session_state.selected_map_binder = bname
-                                            st.session_state.selected_map_cabinet = cab_name
-                                            st.session_state.selected_map_drawer = d_name
+    st.markdown(
+        """<style>
+        .sortable-component {gap:10px !important;}
+        .sortable-container {min-width:220px !important; border:1px solid #cbd5e1 !important; border-radius:9px !important;}
+        .sortable-container-header {font-weight:700 !important; white-space:nowrap !important; font-size:0.9rem !important;}
+        .sortable-item {font-size:0.72rem !important; line-height:1.15 !important; white-space:nowrap !important; overflow:visible !important;}
+        </style>""",
+        unsafe_allow_html=True,
+    )
 
+    # Thư viện nhận chuỗi làm item. Dùng token định danh nhưng chỉ đưa tên cuốn vào nhãn UI
+    # thông qua tên token đã được tạo từ chính tên đầy đủ; không gắn số lượng CT vào nhãn.
+    custom_style = """
+    .sortable-component {font-size: 12px;}
+    .sortable-container {min-width: 230px; border-radius: 8px;}
+    .sortable-container-header {font-size: 13px; font-weight: 700; white-space: nowrap;}
+    .sortable-item {font-size: 11px; white-space: nowrap; padding: 5px 7px;}
+    """
+    # Tên hiển thị đầy đủ, không thêm số lượng chứng từ. Token được dùng nội bộ để phân biệt.
+    name_to_token = {}
+    duplicate_names = set()
+    for token, (name, _cab, _drawer) in binder_location.items():
+        if name in name_to_token:
+            duplicate_names.add(name)
+        else:
+            name_to_token[name] = token
+
+    if duplicate_names:
+        st.warning(
+            "Không thể bật kéo-thả an toàn vì có tên cuốn trùng nhau ở nhiều vị trí: "
+            + ", ".join(sorted(duplicate_names))
+            + ". Hãy đặt tên phân biệt cho các cuốn trùng tên trước."
+        )
+        return
+
+    ui_containers = [
+        {"header": cont["header"], "items": [binder_location[t][0] for t in cont["items"]]}
+        for cont in containers
+    ]
+    sorted_ui = sort_items(
+        ui_containers,
+        multi_containers=True,
+        direction="vertical",
+        custom_style=custom_style,
+        key="cabinet_binder_drag_drop",
+    )
+
+    # Xác định vị trí mới theo kết quả kéo-thả và cập nhật toàn bộ dòng chứng từ của cuốn.
+    if sorted_ui and len(sorted_ui) == len(ui_containers):
+        token_destination = {}
+        for cont in sorted_ui:
+            dest = container_meta.get(cont.get("header"))
+            if not dest:
+                continue
+            for label in cont.get("items", []):
+                token = name_to_token.get(label)
+                if token:
+                    token_destination[token] = dest
+
+        changed = False
+        df_now = st.session_state.get("voucher_df", pd.DataFrame()).copy()
+        for token, (binder_name, old_cab, old_drawer) in binder_location.items():
+            new_pos = token_destination.get(token)
+            if not new_pos or new_pos == (old_cab, old_drawer):
+                continue
+            new_cab, new_drawer = new_pos
+            mask = (
+                df_now["Tên Cuốn chứng từ"].fillna("").astype(str).str.strip().eq(binder_name)
+                & df_now["Tủ"].fillna("").astype(str).str.strip().replace("", "Chưa phân tủ").eq(old_cab)
+                & df_now["Ngăn"].fillna("").astype(str).str.strip().replace("", "Chưa phân ngăn").eq(old_drawer)
+            )
+            if mask.any():
+                df_now.loc[mask, "Tủ"] = new_cab
+                df_now.loc[mask, "Ngăn"] = new_drawer
+                changed = True
+
+        if changed:
+            st.session_state.voucher_df = df_now
+            sync_vouchers_to_duckdb(df_now)
+            st.session_state.selected_map_binder = None
+            st.session_state.selected_map_cabinet = None
+            st.session_state.selected_map_drawer = None
+            st.success("Đã chuyển cuốn chứng từ và cập nhật vị trí cho toàn bộ chứng từ trong cuốn.")
+            st.rerun()
+
+    # Chú giải làm nổi bật các cuốn thỏa điều kiện tra cứu.
+    if highlight_binders:
+        st.caption("🟨 Các cuốn có chứng từ thỏa điều kiện tra cứu được đánh dấu bằng tên trong danh sách kết quả bên dưới.")
+        matched_names = sorted(highlight_binders)
+        st.markdown("**Cuốn thỏa điều kiện:** " + " · ".join(matched_names))
+    st.caption("Kéo cuốn chứng từ từ ngăn này sang ngăn khác để thay đổi vị trí lưu trữ. Tên cuốn được giữ đầy đủ; không hiển thị số lượng chứng từ trên nhãn.")
 
 
 # ==========================================
