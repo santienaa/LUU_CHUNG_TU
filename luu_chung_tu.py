@@ -1131,7 +1131,6 @@ with tab_search:
     elif st.session_state.search_executed and has_filter and hit_df.empty:
         st.warning("Không tìm thấy chứng từ nào khớp với điều kiện lọc hiện tại.")
 
-    # Bản đồ toàn bộ không phụ thuộc nút TRA CỨU; nếu không bật thì chỉ dựng khi đã có kết quả.
     if show_all or has_valid_hits:
         st.subheader("🗺️ Sơ đồ lưu trữ" if show_all else "🗺️ Sơ đồ vị trí khớp điều kiện tra cứu")
         matched_binders = None
@@ -1170,14 +1169,14 @@ with tab_search:
         n_rows_hit = len(hit_df)
         pg1, pg2, pg3 = st.columns([1.2, 1.0, 2.8])
         with pg1:
-            rows_per_page = int(st.number_input("Số dòng hiển thị mỗi trang:", min_value=1, max_value=max(1,n_rows_hit), value=min(100,n_rows_hit), step=50, key="search_rows_per_page"))
+            rows_per_page = int(st.number_input("Số dòng hiển thị mỗi trang:", min_value=1, max_value=max(1, n_rows_hit), value=min(100, n_rows_hit), step=50, key="search_rows_per_page"))
         total_pages = max(1, math.ceil(n_rows_hit / rows_per_page))
         with pg2:
-            page_num = int(st.selectbox("Chọn trang:", list(range(1,total_pages+1)), key=f"search_page_num_{rows_per_page}_{n_rows_hit}"))
-        start_idx = (page_num-1)*rows_per_page
-        end_idx = min(start_idx+rows_per_page,n_rows_hit)
+            page_num = int(st.selectbox("Chọn trang:", list(range(1, total_pages + 1)), key=f"search_page_num_{rows_per_page}_{n_rows_hit}"))
+        start_idx = (page_num - 1) * rows_per_page
+        end_idx = min(start_idx + rows_per_page, n_rows_hit)
         with pg3:
-            st.caption(f"Trang **{page_num}/{total_pages}** — Hiển thị dòng **{start_idx+1:,} – {end_idx:,}** / **{n_rows_hit:,}** dòng.")
+            st.caption(f"Trang **{page_num}/{total_pages}** — Hiển thị dòng **{start_idx + 1:,} – {end_idx:,}** / **{n_rows_hit:,}** dòng.")
         st.dataframe(hit_df[STANDARD_COLS].iloc[start_idx:end_idx], use_container_width=True, hide_index=True)
 
 # ------------------------------------------
@@ -1714,4 +1713,3 @@ with tab_binders:
             use_container_width=True,
             hide_index=True,
         )
-```[cite: 12]
