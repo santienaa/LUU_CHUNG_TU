@@ -1,11 +1,13 @@
 import io
 import math
+import os
 import re
 import textwrap
 from datetime import date, datetime
 import duckdb
 import pandas as pd
 import streamlit as st
+import streamlit.components.v1
 
 st.set_page_config(
     page_title="Quản Lý & Định Vị Chứng Từ (Excel PC)",
@@ -822,16 +824,7 @@ def render_visual_map(
     num_cols_grid: int | None = None,
     highlight_binders: set[str] | None = None,
 ):
-    """Sơ đồ Tủ/Ngăn có thể kéo thả cuốn giữa các ngăn; thay đổi được ghi vào dữ liệu chứng từ."""
-    try:
-        from streamlit_sortables import sort_items
-    except ImportError:
-        st.error(
-            "Chưa cài thư viện kéo-thả. Hãy thêm `streamlit-sortables` vào requirements.txt "
-            "và triển khai lại ứng dụng."
-        )
-        return
-
+    """Sơ đồ giữ nguyên tọa độ Cột/Dòng/merge từ layout_df; hỗ trợ chọn và kéo-thả cuốn."""
     agg_map = query_sql(
         """
         SELECT
@@ -845,121 +838,115 @@ def render_visual_map(
         ORDER BY 1, 2, 3
         """
     )
-
     ldf = st.session_state.get("layout_df", pd.DataFrame(columns=LAYOUT_COLS))
-    cab_names = sorted(
-        set(agg_map["tu"].tolist() if not agg_map.empty else [])
-        | set(get_temp_cabinets())
-        | set(ldf["Tủ"].dropna().astype(str).tolist() if not ldf.empty else [])
-    )
+    cabs_db = set(agg_map["tu"].unique().tolist()) if not agg_map.empty else set()
+    cabs_cfg = set(get_temp_cabinets())
+    cabs_ldf = set(ldf["Tủ"].dropna().astype(str).tolist()) if not ldf.empty else set()
+    cabs = sorted(cabs_db | cabs_cfg | cabs_ldf)
     if only_active_cab and active_cab:
-        cab_names = [c for c in cab_names if c == active_cab]
-    if not cab_names:
+        cabs = [c for c in cabs if c == active_cab]
+    if not cabs:
         st.info("Chưa có dữ liệu vị trí Tủ – Ngăn để mô phỏng.")
         return
 
-    # Mỗi container tương ứng một ngăn. Mã định danh nội bộ tách biệt với tên hiển thị,
-    # tránh lỗi khi tên cuốn có ký tự đặc biệt hoặc trùng tên ở các vị trí khác nhau.
-    containers = []
-    container_meta = {}
-    binder_location = {}
-    for cab in cab_names:
-        cab_rows = agg_map[agg_map["tu"] == cab] if not agg_map.empty else pd.DataFrame()
-        cab_layout = ldf[ldf["Tủ"].astype(str).map(_norm_key) == _norm_key(cab)] if not ldf.empty else pd.DataFrame()
-        drawers = []
-        if not cab_layout.empty:
-            drawers.extend(cab_layout["Ngăn"].dropna().astype(str).tolist())
-        drawers.extend(get_temp_drawers(cab))
-        if not cab_rows.empty:
-            drawers.extend(cab_rows["ngan"].astype(str).tolist())
-        drawers = list(dict.fromkeys(d for d in drawers if d and d != "Chưa phân ngăn"))
+    base_cols_ui = max(1, int(num_cols_grid or st.session_state.get("cabinet_grid_cols", 2)))
+    cabinets_payload = []
+    for cab_name in cabs:
+        cab_sub = agg_map[agg_map["tu"] == cab_name] if not agg_map.empty else pd.DataFrame()
+        cab_ldf = ldf[ldf["Tủ"].astype(str).map(_norm_key) == _norm_key(cab_name)] if not ldf.empty else pd.DataFrame()
+        is_cab_hit = active_cab is not None and cab_name == active_cab
+        span_lookup: dict[str, tuple[int, int, int]] = {}
+        cab_grid_cols = base_cols_ui
+        if not cab_ldf.empty:
+            cab_grid_cols = max(cab_grid_cols, int(pd.to_numeric(cab_ldf["Số cột lưới"], errors="coerce").max() or base_cols_ui))
+            for _, lr in cab_ldf.iterrows():
+                d_lbl = str(lr.get("Ngăn", "") or "").strip()
+                if d_lbl and d_lbl != "Chưa phân ngăn":
+                    c1_p, c2_p, d_p = parse_drawer_span(d_lbl)
+                    c1_n = max(1, int(pd.to_numeric(lr.get("Cột", 1), errors="coerce") or 1))
+                    d_n = max(1, int(pd.to_numeric(lr.get("Dòng", 1), errors="coerce") or 1))
+                    c2_n = max(c1_n, int(c2_p or c1_n))
+                    if c1_p is not None and d_p is not None:
+                        c1_n, d_n = c1_p, d_p
+                    span_lookup[d_lbl] = (c1_n, c2_n, d_n)
 
-        for drawer in drawers:
-            if only_active_drw and (active_drw is not None or matched_pairs):
-                if not ((cab == active_cab and drawer == active_drw) or (matched_pairs and (cab, drawer) in matched_pairs)):
-                    continue
-            drows = cab_rows[cab_rows["ngan"] == drawer] if not cab_rows.empty else pd.DataFrame()
-            tokens = []
-            for _, row in drows.iterrows():
-                binder_name = str(row["binder_show"])
-                # Token duy nhất dù trùng tên cuốn ở vị trí khác nhau.
-                token = f"{len(container_meta)}::{len(tokens)}::{binder_name}"
-                tokens.append(token)
-                binder_location[token] = (binder_name, cab, drawer)
-            header = f"🗄️ {cab}  /  🚪 {split_drawer_name(drawer)[0] or drawer}"
-            containers.append({"header": header, "items": tokens})
-            container_meta[header] = (cab, drawer)
+        cfg_drws = get_temp_drawers(cab_name)
+        ldf_drws = list(span_lookup.keys())
+        db_drws = sorted(cab_sub["ngan"].unique().tolist()) if not cab_sub.empty else []
+        ordered_drws: list[str] = []
+        for d in ldf_drws + cfg_drws + db_drws:
+            if d and d != "Chưa phân ngăn" and d not in ordered_drws:
+                ordered_drws.append(d)
+        if only_active_drw and (active_drw is not None or matched_pairs):
+            ordered_drws = [d for d in ordered_drws if (is_cab_hit and active_drw is not None and d == active_drw) or (matched_pairs is not None and (cab_name, d) in matched_pairs)]
+        if only_active_drw and not ordered_drws:
+            continue
 
-    if not containers:
-        st.info("Không có ngăn phù hợp để hiển thị.")
-        return
+        resolved_spans = [span_lookup[d] if d in span_lookup else parse_drawer_span(d) for d in ordered_drws]
+        explicit_cols = [max(c1, c2) for c1, c2, _ in resolved_spans if c1 is not None and c2 is not None]
+        explicit_rows = [r for _, _, r in resolved_spans if r is not None]
+        unplaced_count = sum(1 for c1, _, r in resolved_spans if c1 is None or r is None)
+        max_c = max([cab_grid_cols] + explicit_cols)
+        fallback_rows = max(1, math.ceil(unplaced_count / max_c)) if unplaced_count > 0 else 1
+        max_r = max([fallback_rows] + explicit_rows)
+        occupied: set[tuple[int, int]] = set()
+        for c1_v, c2_v, r_v in resolved_spans:
+            if c1_v is not None and c2_v is not None and r_v is not None:
+                for cc in range(c1_v, min(max_c, c2_v) + 1):
+                    occupied.add((cc, r_v))
+        free_slots = [(c_i, r_i) for r_i in range(1, max_r + 1) for c_i in range(1, max_c + 1) if (c_i, r_i) not in occupied]
+        free_iter = iter(free_slots)
+        drawers_payload = []
+        for drw_name, (c1_exp, c2_exp, r_exp) in zip(ordered_drws, resolved_spans):
+            if c1_exp is not None and c2_exp is not None and r_exp is not None:
+                c1_pos = min(max_c, c1_exp)
+                c2_pos = min(max_c, max(c1_pos, c2_exp))
+                r_pos = r_exp
+            else:
+                c1_pos, r_pos = next(free_iter, (1, 1))
+                c2_pos = c1_pos
+            display_drw_name, _ = split_drawer_name(drw_name)
+            if not display_drw_name:
+                display_drw_name = drw_name
+            drw_sub = cab_sub[cab_sub["ngan"] == drw_name] if not cab_sub.empty else pd.DataFrame()
+            binders = []
+            if not drw_sub.empty:
+                for _, b_row in drw_sub.iterrows():
+                    b_name = str(b_row["binder_show"])
+                    binders.append({"name": b_name, "hit": bool(highlight_binders and b_name in highlight_binders)})
+            drawers_payload.append({"name": drw_name, "label": display_drw_name, "colStart": c1_pos, "colEnd": c2_pos, "row": r_pos, "binders": binders})
+        cabinets_payload.append({"name": cab_name, "cols": max_c, "drawers": drawers_payload})
 
-    st.markdown(
-        """<style>
-        .sortable-component {gap:10px !important;}
-        .sortable-container {min-width:220px !important; border:1px solid #cbd5e1 !important; border-radius:9px !important;}
-        .sortable-container-header {font-weight:700 !important; white-space:nowrap !important; font-size:0.9rem !important;}
-        .sortable-item {font-size:0.72rem !important; line-height:1.15 !important; white-space:nowrap !important; overflow:visible !important;}
-        </style>""",
-        unsafe_allow_html=True,
+    component_dir = os.path.join(os.path.dirname(__file__), "cabinet_map_component")
+    map_component = st.components.v1.declare_component("cabinet_map_interactive", path=component_dir)
+    event = map_component(
+        data={"cabinets": cabinets_payload,
+              "selected": {"binder": st.session_state.get("selected_map_binder"),
+                           "cabinet": st.session_state.get("selected_map_cabinet"),
+                           "drawer": st.session_state.get("selected_map_drawer")}},
+        key="cabinet_map_interactive_v1",
+        default=None,
     )
-
-    # Thư viện nhận chuỗi làm item. Dùng token định danh nhưng chỉ đưa tên cuốn vào nhãn UI
-    # thông qua tên token đã được tạo từ chính tên đầy đủ; không gắn số lượng CT vào nhãn.
-    custom_style = """
-    .sortable-component {font-size: 12px;}
-    .sortable-container {min-width: 230px; border-radius: 8px;}
-    .sortable-container-header {font-size: 13px; font-weight: 700; white-space: nowrap;}
-    .sortable-item {font-size: 11px; white-space: nowrap; padding: 5px 7px;}
-    """
-    # Tên hiển thị đầy đủ, không thêm số lượng chứng từ. Token được dùng nội bộ để phân biệt.
-    name_to_token = {}
-    duplicate_names = set()
-    for token, (name, _cab, _drawer) in binder_location.items():
-        if name in name_to_token:
-            duplicate_names.add(name)
-        else:
-            name_to_token[name] = token
-
-    if duplicate_names:
-        st.warning(
-            "Không thể bật kéo-thả an toàn vì có tên cuốn trùng nhau ở nhiều vị trí: "
-            + ", ".join(sorted(duplicate_names))
-            + ". Hãy đặt tên phân biệt cho các cuốn trùng tên trước."
-        )
+    if not isinstance(event, dict):
         return
-
-    ui_containers = [
-        {"header": cont["header"], "items": [binder_location[t][0] for t in cont["items"]]}
-        for cont in containers
-    ]
-    sorted_ui = sort_items(
-        ui_containers,
-        multi_containers=True,
-        direction="vertical",
-        custom_style=custom_style,
-        key="cabinet_binder_drag_drop",
-    )
-
-    # Xác định vị trí mới theo kết quả kéo-thả và cập nhật toàn bộ dòng chứng từ của cuốn.
-    if sorted_ui and len(sorted_ui) == len(ui_containers):
-        token_destination = {}
-        for cont in sorted_ui:
-            dest = container_meta.get(cont.get("header"))
-            if not dest:
-                continue
-            for label in cont.get("items", []):
-                token = name_to_token.get(label)
-                if token:
-                    token_destination[token] = dest
-
-        changed = False
-        df_now = st.session_state.get("voucher_df", pd.DataFrame()).copy()
-        for token, (binder_name, old_cab, old_drawer) in binder_location.items():
-            new_pos = token_destination.get(token)
-            if not new_pos or new_pos == (old_cab, old_drawer):
-                continue
-            new_cab, new_drawer = new_pos
+    event_id = event.get("eventId")
+    if not event_id or st.session_state.get("_cabinet_map_last_event") == event_id:
+        return
+    st.session_state["_cabinet_map_last_event"] = event_id
+    action = event.get("action")
+    if action == "select":
+        st.session_state.selected_map_binder = event.get("binder")
+        st.session_state.selected_map_cabinet = event.get("cabinet")
+        st.session_state.selected_map_drawer = event.get("drawer")
+        st.rerun()
+    elif action == "move":
+        binder_name = str(event.get("binder", ""))
+        old_cab = str(event.get("fromCabinet", ""))
+        old_drawer = str(event.get("fromDrawer", ""))
+        new_cab = str(event.get("toCabinet", ""))
+        new_drawer = str(event.get("toDrawer", ""))
+        if binder_name and new_cab and new_drawer and (old_cab, old_drawer) != (new_cab, new_drawer):
+            df_now = st.session_state.get("voucher_df", pd.DataFrame()).copy()
             mask = (
                 df_now["Tên Cuốn chứng từ"].fillna("").astype(str).str.strip().eq(binder_name)
                 & df_now["Tủ"].fillna("").astype(str).str.strip().replace("", "Chưa phân tủ").eq(old_cab)
@@ -968,23 +955,12 @@ def render_visual_map(
             if mask.any():
                 df_now.loc[mask, "Tủ"] = new_cab
                 df_now.loc[mask, "Ngăn"] = new_drawer
-                changed = True
-
-        if changed:
-            st.session_state.voucher_df = df_now
-            sync_vouchers_to_duckdb(df_now)
-            st.session_state.selected_map_binder = None
-            st.session_state.selected_map_cabinet = None
-            st.session_state.selected_map_drawer = None
-            st.success("Đã chuyển cuốn chứng từ và cập nhật vị trí cho toàn bộ chứng từ trong cuốn.")
-            st.rerun()
-
-    # Chú giải làm nổi bật các cuốn thỏa điều kiện tra cứu.
-    if highlight_binders:
-        st.caption("🟨 Các cuốn có chứng từ thỏa điều kiện tra cứu được đánh dấu bằng tên trong danh sách kết quả bên dưới.")
-        matched_names = sorted(highlight_binders)
-        st.markdown("**Cuốn thỏa điều kiện:** " + " · ".join(matched_names))
-    st.caption("Kéo cuốn chứng từ từ ngăn này sang ngăn khác để thay đổi vị trí lưu trữ. Tên cuốn được giữ đầy đủ; không hiển thị số lượng chứng từ trên nhãn.")
+                st.session_state.voucher_df = df_now
+                sync_vouchers_to_duckdb(df_now)
+                st.session_state.selected_map_binder = binder_name
+                st.session_state.selected_map_cabinet = new_cab
+                st.session_state.selected_map_drawer = new_drawer
+                st.rerun()
 
 
 # ==========================================
