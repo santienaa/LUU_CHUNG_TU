@@ -1018,7 +1018,9 @@ def render_visual_map(
                 c2_pos = c1_pos
 
             grid_col_css = f"{c1_pos} / {c2_pos + 1}" if c2_pos > c1_pos else f"{c1_pos}"
-            span_badge = f" (Merge {c2_pos - c1_pos + 1} cột)" if c2_pos > c1_pos else ""
+            display_drw_name, _ = split_drawer_name(drw_name)
+            if not display_drw_name:
+                display_drw_name = drw_name
 
             drw_sub = cab_sub[cab_sub["ngan"] == drw_name] if not cab_sub.empty else pd.DataFrame()
             is_drw_hit = is_cab_hit and active_drw is not None and drw_name == active_drw
@@ -1040,7 +1042,7 @@ def render_visual_map(
 
             cells_html.append(
                 f'<div class="{drw_cls}" style="grid-column:{grid_col_css};grid-row:{r_pos};">'
-                f'<div style="font-weight:700;color:#0f172a;">🗄️ {drw_name}{span_badge}{hit_badge}</div>'
+                f'<div style="font-weight:700;color:#0f172a;">🗄️ {display_drw_name}{hit_badge}</div>'
                 f'<div style="margin-top:6px;">{"".join(pills)}</div>'
                 f"</div>"
             )
