@@ -27,6 +27,7 @@ STANDARD_COLS = [
 ]
 
 LAYOUT_COLS = ["Tủ", "Ngăn", "Cột", "Dòng", "Số cột lưới"]
+SPAN_PATTERN = re.compile(r"\(\s*C(\d+)(?:\s*[-–]\s*C?(\d+))?\s*[-–]\s*D(\d+)\s*\)", re.IGNORECASE)
 ROW_SPAN_PATTERN = re.compile(r"\(\s*C(\d+)(?:\s*[-–]\s*C?(\d+))?\s*[-–]\s*D(\d+)(?:\s*[-–]\s*D?(\d+))?\s*\)", re.IGNORECASE)
 
 
