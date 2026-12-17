@@ -1,7 +1,8 @@
-streamlit
+streamlit>=1.30.0
 pandas
 openpyxl
 duckdb
 pyarrow
 python-calamine
 streamlit-sortables
+
