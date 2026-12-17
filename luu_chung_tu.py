@@ -198,6 +198,27 @@ def build_drawer_name(new_prefix: str, coord_tag: str) -> str:
     return clean_pre
 
 
+def infer_cols_from_specs(custom_row_specs: list[str] | None, fallback_cols: int = 6) -> int:
+    """Tự suy ra số cột lưới từ cấu hình từng dòng."""
+    if not custom_row_specs:
+        return max(1, int(fallback_cols or 6))
+    max_c = 1
+    for txt in custom_row_specs:
+        s = (txt or "").strip()
+        if not s:
+            continue
+        parts = [p.strip() for p in s.split(",") if p.strip()]
+        if len(parts) == 1 and re.fullmatch(r"\d+", parts[0]):
+            max_c = max(max_c, int(parts[0]))
+        for part in parts:
+            m_rng = re.fullmatch(r"(\d+)\s*[-–]\s*(\d+)", part)
+            if m_rng:
+                max_c = max(max_c, int(m_rng.group(1)), int(m_rng.group(2)))
+            elif re.fullmatch(r"\d+", part):
+                max_c = max(max_c, int(part))
+    return max(1, min(12, max_c))
+
+
 def parse_row_spec_to_drawers(spec_text: str, num_cols: int, row_idx: int) -> list[str]:
     """
     Chuyển cấu hình 1 dòng thành danh sách tên ngăn có tọa độ & merge cột:
@@ -1302,16 +1323,73 @@ with tab_binders:
 
         with st.container(border=True):
             st.markdown("**➕ Tạo Tủ mới**")
-            t_c1, t_c2 = st.columns([3.0, 1.0])
+            t_c1, t_c2 = st.columns([3.0, 1.2])
             with t_c1:
                 new_cab_name = st.text_input("Tên Tủ mới:", placeholder="Ví dụ: TỦ B", key="input_new_cab_name")
             with t_c2:
                 st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
                 create_clicked = st.button("Tạo Tủ", type="primary", key="btn_create_temp_cab", use_container_width=True)
 
-            st.caption("Tủ mới được tạo ở trạng thái chưa có ngăn. Dùng mục ‘Thêm Ngăn’ bên dưới để khai báo từng ngăn và tọa độ.")
+            use_custom_rows = st.checkbox(
+                "Tùy biến số ngăn & merge cột theo từng dòng",
+                value=False,
+                key="chk_use_custom_rows",
+            )
+
+            active_specs: list[str] | None = None
+            inferred_cols = 2
+            if use_custom_rows:
+                st.caption(
+                    "Nhập cấu hình từng dòng (cách nhau bằng dấu phẩy): ví dụ `1-6` (1 ngăn merge cột 1–6), "
+                    "`6` (6 ngăn chia đều cột 1..6), `1-3, 4-5, 6` (3 ngăn cột 1–3, 4–5, 6), `1, 5-6` (2 ngăn cột 1 và 5–6)."
+                )
+                specs_list = st.session_state.custom_row_specs
+                for r_idx in range(len(specs_list)):
+                    rc1, rc2 = st.columns([5.2, 0.8])
+                    with rc1:
+                        st.text_input(
+                            f"Dòng {r_idx + 1}:",
+                            value=specs_list[r_idx],
+                            key=f"custom_row_spec_input_{r_idx}",
+                        )
+                    with rc2:
+                        st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
+                        if len(specs_list) > 1 and st.button("🗑️", key=f"del_custom_row_{r_idx}"):
+                            synced = [
+                                st.session_state.get(f"custom_row_spec_input_{i}", specs_list[i])
+                                for i in range(len(specs_list))
+                            ]
+                            synced.pop(r_idx)
+                            st.session_state.custom_row_specs = synced
+                            for i in range(len(synced)):
+                                st.session_state[f"custom_row_spec_input_{i}"] = synced[i]
+                            st.rerun()
+
+                if st.button("➕ Thêm dòng cấu hình", key="btn_add_custom_row"):
+                    synced = [
+                        st.session_state.get(f"custom_row_spec_input_{i}", specs_list[i])
+                        for i in range(len(specs_list))
+                    ]
+                    synced.append("6")
+                    st.session_state.custom_row_specs = synced
+                    st.rerun()
+
+                active_specs = [
+                    st.session_state.get(f"custom_row_spec_input_{i}", specs_list[i])
+                    for i in range(len(specs_list))
+                ]
+                st.session_state.custom_row_specs = list(active_specs)
+                inferred_cols = infer_cols_from_specs(active_specs, fallback_cols=6)
+            else:
+                st.caption("Tủ mới được tạo ở trạng thái chưa có ngăn. Dùng mục ‘Thêm Ngăn’ bên dưới để khai báo từng ngăn và tọa độ.")
+
             if create_clicked:
-                ok, msg = create_cabinet_with_drawers(new_cab_name, 0, 2)
+                ok, msg = create_cabinet_with_drawers(
+                    new_cab_name,
+                    0 if active_specs is None else len(active_specs),
+                    inferred_cols,
+                    custom_row_specs=active_specs,
+                )
                 if ok:
                     st.success(msg)
                     st.rerun()
@@ -1636,3 +1714,4 @@ with tab_binders:
             use_container_width=True,
             hide_index=True,
         )
+```[cite: 12]
