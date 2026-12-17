@@ -4,3 +4,4 @@ openpyxl
 duckdb
 pyarrow
 python-calamine
+streamlit-sortables
