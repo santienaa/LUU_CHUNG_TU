@@ -25,7 +25,7 @@ STANDARD_COLS = [
 ]
 
 LAYOUT_COLS = ["Tủ", "Ngăn", "Cột", "Dòng", "Số cột lưới"]
-COORD_PATTERN = re.compile(r"\(\s*C(\d+)\s*[-–]\s*D(\d+)\s*\)", re.IGNORECASE)
+SPAN_PATTERN = re.compile(r"\(\s*C(\d+)(?:\s*[-–]\s*C?(\d+))?\s*[-–]\s*D(\d+)\s*\)", re.IGNORECASE)
 
 
 # ==========================================
@@ -137,28 +137,58 @@ if "layout_df" not in st.session_state:
 if "cabinet_grid_cols" not in st.session_state:
     st.session_state.cabinet_grid_cols = 2
 
+if "custom_row_specs" not in st.session_state:
+    st.session_state.custom_row_specs = [
+        "1-6",
+        "6",
+        "1-3, 4-5, 6",
+        "1, 5-6",
+    ]
+
 
 def _norm_key(s: str) -> str:
     return " ".join((s or "").strip().lower().split())
 
 
-def split_drawer_name(drawer_label: str) -> tuple[str, str]:
-    """Tách phần tên ngăn phía trước và phần tọa độ (C...-D...) cố định."""
+def parse_drawer_span(drawer_label: str) -> tuple[int | None, int | None, int | None]:
+    """Trả về (c_start, c_end, d_row) nếu có cú pháp (C1-6-D1) hoặc (C1-D1)."""
     s = str(drawer_label or "").strip()
-    m = COORD_PATTERN.search(s)
+    m = SPAN_PATTERN.search(s)
+    if m:
+        c1 = int(m.group(1))
+        c2 = int(m.group(2)) if m.group(2) is not None else c1
+        d1 = int(m.group(3))
+        if c1 >= 1 and c2 >= c1 and d1 >= 1:
+            return c1, c2, d1
+    return None, None, None
+
+
+def extract_cd_coords(drawer_label: str) -> tuple[int | None, int | None]:
+    """Đọc tọa độ (C<cột bắt đầu>, D<dòng>) từ tên ngăn."""
+    c1, _, d1 = parse_drawer_span(drawer_label)
+    return c1, d1
+
+
+def split_drawer_name(drawer_label: str) -> tuple[str, str]:
+    """Tách phần tên ngăn phía trước và phần thẻ tọa độ/merge (C...-D...) cố định."""
+    s = str(drawer_label or "").strip()
+    m = SPAN_PATTERN.search(s)
     if m:
         prefix = s[: m.start()].strip()
-        coord_tag = f"(C{int(m.group(1))}-D{int(m.group(2))})"
+        c1 = int(m.group(1))
+        c2 = int(m.group(2)) if m.group(2) is not None else c1
+        d1 = int(m.group(3))
+        coord_tag = f"(C{c1}-D{d1})" if c1 == c2 else f"(C{c1}-{c2}-D{d1})"
         return prefix, coord_tag
     return s, ""
 
 
 def build_drawer_name(new_prefix: str, coord_tag: str) -> str:
-    """Ghép phần tên ngăn mới với phần tọa độ cố định (nếu có)."""
+    """Ghép phần tên ngăn mới với phần tọa độ/merge cố định (nếu có)."""
     clean_pre = " ".join((new_prefix or "").strip().split())
     if not clean_pre:
         return ""
-    clean_pre = COORD_PATTERN.sub("", clean_pre).strip()
+    clean_pre = SPAN_PATTERN.sub("", clean_pre).strip()
     if not clean_pre:
         return ""
     if coord_tag:
@@ -166,15 +196,51 @@ def build_drawer_name(new_prefix: str, coord_tag: str) -> str:
     return clean_pre
 
 
-def extract_cd_coords(drawer_label: str) -> tuple[int | None, int | None]:
-    """Đọc tọa độ (C<cột>-D<dòng>) từ tên ngăn, ví dụ 'Ngăn 10 (C2-D4)' -> (2, 4)."""
-    m = COORD_PATTERN.search(str(drawer_label or ""))
-    if m:
-        c_val = int(m.group(1))
-        d_val = int(m.group(2))
-        if c_val >= 1 and d_val >= 1:
-            return c_val, d_val
-    return None, None
+def parse_row_spec_to_drawers(spec_text: str, num_cols: int, row_idx: int) -> list[str]:
+    """
+    Chuyển cấu hình 1 dòng thành danh sách tên ngăn có tọa độ & merge cột:
+    - '6' -> 6 ngăn chia đều cột 1..6
+    - '1-6' -> 1 ngăn merge cột 1..6 trên dòng row_idx
+    - '1-3, 4-5, 6' -> 3 ngăn: cột 1..3, cột 4..5, cột 6 trên dòng row_idx
+    - '1, 5-6' -> 2 ngăn: cột 1, cột 5..6 trên dòng row_idx
+    """
+    txt = (spec_text or "").strip()
+    n_col = max(1, int(num_cols))
+    if not txt:
+        return []
+
+    parts = [p.strip() for p in txt.split(",") if p.strip()]
+    if len(parts) == 1 and re.fullmatch(r"\d+", parts[0]):
+        cnt = int(parts[0])
+        if cnt <= 0:
+            return []
+        base_w = max(1, n_col // cnt)
+        rem = max(0, n_col - base_w * cnt)
+        out: list[str] = []
+        cur_c = 1
+        for i in range(cnt):
+            w = base_w + (1 if i < rem else 0)
+            c_end = min(n_col, cur_c + w - 1)
+            tag = f"(C{cur_c}-D{row_idx})" if cur_c == c_end else f"(C{cur_c}-{c_end}-D{row_idx})"
+            out.append(f"Ngăn D{row_idx}.{i + 1} {tag}")
+            cur_c = c_end + 1
+        return out
+
+    out = []
+    for i, part in enumerate(parts):
+        m_rng = re.fullmatch(r"(\d+)\s*[-–]\s*(\d+)", part)
+        if m_rng:
+            c1, c2 = int(m_rng.group(1)), int(m_rng.group(2))
+            if c1 > c2:
+                c1, c2 = c2, c1
+            c1 = max(1, min(n_col, c1))
+            c2 = max(c1, min(n_col, c2))
+            tag = f"(C{c1}-D{row_idx})" if c1 == c2 else f"(C{c1}-{c2}-D{row_idx})"
+            out.append(f"Ngăn D{row_idx}.{i + 1} {tag}")
+        elif re.fullmatch(r"\d+", part):
+            c1 = max(1, min(n_col, int(part)))
+            out.append(f"Ngăn D{row_idx}.{i + 1} (C{c1}-D{row_idx})")
+    return out
 
 
 def get_temp_cabinets() -> list[str]:
@@ -216,15 +282,17 @@ def _normalize_loaded_layout(raw_layout: pd.DataFrame | None, default_cols: int 
         ngan_str = r["Ngăn"]
         if ngan_str.lower() in ("nan", "none") or ngan_str == "Chưa phân ngăn":
             ngan_str = ""
-        c_ex, d_ex = extract_cd_coords(ngan_str)
-        c_val = int(r["Cột"]) if pd.notna(r["Cột"]) and int(r["Cột"]) >= 1 else c_ex
+        c1_ex, c2_ex, d_ex = parse_drawer_span(ngan_str)
+        c_val = int(r["Cột"]) if pd.notna(r["Cột"]) and int(r["Cột"]) >= 1 else c1_ex
         d_val = int(r["Dòng"]) if pd.notna(r["Dòng"]) and int(r["Dòng"]) >= 1 else d_ex
         if c_val is None:
             c_val = 1
         if d_val is None:
             d_val = 1
-        if ngan_str and (c_ex is None or d_ex is None):
+        if ngan_str and (c1_ex is None or d_ex is None):
             ngan_str = f"{ngan_str} (C{c_val}-D{d_val})"
+        elif ngan_str and c2_ex is not None and c2_ex > c_val:
+            ngan_str = build_drawer_name(split_drawer_name(ngan_str)[0], f"(C{c_val}-{c2_ex}-D{d_val})")
         df.at[idx, "Ngăn"] = ngan_str
         df.at[idx, "Cột"] = int(c_val)
         df.at[idx, "Dòng"] = int(d_val)
@@ -232,10 +300,12 @@ def _normalize_loaded_layout(raw_layout: pd.DataFrame | None, default_cols: int 
     max_c_by_tu = df.groupby("Tủ")["Cột"].max().to_dict()
     base_c = max(1, int(default_cols or 2))
     for idx, r in df.iterrows():
+        _, c2_ex, _ = parse_drawer_span(r["Ngăn"])
+        span_end = max(int(r["Cột"]), int(c2_ex or r["Cột"]))
         grid_c = (
             int(r["Số cột lưới"])
             if pd.notna(r["Số cột lưới"]) and int(r["Số cột lưới"]) >= 1
-            else max(base_c, int(max_c_by_tu.get(r["Tủ"], 1)))
+            else max(base_c, int(max_c_by_tu.get(r["Tủ"], 1)), span_end)
         )
         df.at[idx, "Số cột lưới"] = int(grid_c)
 
@@ -256,23 +326,31 @@ def rebuild_layout_df_from_map(cab_map: dict, default_cols: int = 2) -> pd.DataF
         if not tu_clean or tu_clean == "Chưa phân tủ":
             continue
 
-        # Lấy lại Số cột lưới cũ nếu tủ đã có trong layout_df
-        tu_prev_cols = existing_ldf[existing_ldf["Tủ"].map(_norm_key) == _norm_key(tu_clean)]["Số cột lưới"] if not existing_ldf.empty else pd.Series(dtype="int64")
+        tu_prev_cols = (
+            existing_ldf[existing_ldf["Tủ"].map(_norm_key) == _norm_key(tu_clean)]["Số cột lưới"]
+            if not existing_ldf.empty
+            else pd.Series(dtype="int64")
+        )
         prev_grid_c = int(tu_prev_cols.max()) if not tu_prev_cols.empty else base_cols
 
-        parsed = [(d, *extract_cd_coords(d)) for d in (drw_list or [])]
-        exp_c = [c for _, c, _ in parsed if c is not None]
-        exp_r = [r for _, _, r in parsed if r is not None]
-        unplaced = sum(1 for _, c, r in parsed if c is None or r is None)
+        parsed = [(d, *parse_drawer_span(d)) for d in (drw_list or [])]
+        exp_c = [max(c1, c2) for _, c1, c2, _ in parsed if c1 is not None and c2 is not None]
+        exp_r = [r for _, _, _, r in parsed if r is not None]
+        unplaced = sum(1 for _, c1, _, r in parsed if c1 is None or r is None)
         max_c = max([prev_grid_c] + exp_c)
         fb_rows = max(1, math.ceil(unplaced / max_c)) if unplaced > 0 else 1
         max_r = max([fb_rows] + exp_r)
 
-        occupied = {(c, r) for _, c, r in parsed if c is not None and r is not None}
+        occupied: set[tuple[int, int]] = set()
+        for _, c1, c2, r in parsed:
+            if c1 is not None and c2 is not None and r is not None:
+                for cc in range(c1, min(max_c, c2) + 1):
+                    occupied.add((cc, r))
+
         free_slots = [
             (c, r)
-            for c in range(1, max_c + 1)
             for r in range(1, max_r + 1)
+            for c in range(1, max_c + 1)
             if (c, r) not in occupied
         ]
         free_iter = iter(free_slots)
@@ -288,9 +366,9 @@ def rebuild_layout_df_from_map(cab_map: dict, default_cols: int = 2) -> pd.DataF
                 }
             )
         else:
-            for d_name, c_exp, r_exp in parsed:
-                if c_exp is not None and r_exp is not None:
-                    c_pos, r_pos = c_exp, r_exp
+            for d_name, c1_exp, _, r_exp in parsed:
+                if c1_exp is not None and r_exp is not None:
+                    c_pos, r_pos = c1_exp, r_exp
                 else:
                     c_pos, r_pos = next(free_iter, (1, 1))
                 rows.append(
@@ -335,7 +413,6 @@ def restore_cabinet_map_from_layout_and_db(layout_raw: pd.DataFrame | None = Non
                 if not any(_norm_key(x) == _norm_key(ngan) for x in ngan_list):
                     ngan_list.append(ngan)
 
-    # Bổ sung tủ/ngăn có trên chứng từ nhưng chưa có trong sheet so_do_tu_ngan
     pairs_df = query_sql(
         """
         SELECT DISTINCT
@@ -366,7 +443,6 @@ def restore_cabinet_map_from_layout_and_db(layout_raw: pd.DataFrame | None = Non
 
     st.session_state.cabinet_grid_cols = max(1, min(8, max_cols_seen))
 
-    # Giữ toàn bộ dòng đã đọc từ sheet so_do_tu_ngan và bổ sung các dòng mới từ map/DB
     rebuilt = rebuild_layout_df_from_map(
         st.session_state.temp_cabinet_map,
         default_cols=st.session_state.cabinet_grid_cols,
@@ -469,8 +545,13 @@ def _refresh_layout_df():
     )
 
 
-def create_cabinet_with_drawers(tu_name: str, num_drawers: int, num_cols: int = 2) -> tuple[bool, str]:
-    """Tạo Tủ mới và tự sinh số lượng ngăn theo cột trước, dòng sau (1->C1-D1, 2->C1-D2, 3->C2-D1...)."""
+def create_cabinet_with_drawers(
+    tu_name: str,
+    num_drawers: int,
+    num_cols: int = 2,
+    custom_row_specs: list[str] | None = None,
+) -> tuple[bool, str]:
+    """Tạo Tủ mới: hỗ trợ chia đều theo số ngăn hoặc tùy biến từng dòng + merge cột."""
     clean_tu = " ".join((tu_name or "").strip().split())
     if not clean_tu:
         return False, "Vui lòng nhập tên Tủ."
@@ -480,23 +561,36 @@ def create_cabinet_with_drawers(tu_name: str, num_drawers: int, num_cols: int = 
         if _norm_key(existing_tu) == _norm_key(clean_tu):
             return False, f"Tên Tủ '{existing_tu}' đã tồn tại (không được trùng tên Tủ)."
 
-    n_drw = max(0, int(num_drawers))
     n_col = max(1, int(num_cols))
-    n_row = max(1, math.ceil(n_drw / n_col)) if n_drw > 0 else 0
-
     created_drawers: list[str] = []
-    for idx in range(n_drw):
-        c_idx = idx // n_row
-        r_idx = idx % n_row
-        created_drawers.append(f"Ngăn {idx + 1} (C{c_idx + 1}-D{r_idx + 1})")
+
+    if custom_row_specs is not None:
+        for row_i, spec_txt in enumerate(custom_row_specs, start=1):
+            row_drws = parse_row_spec_to_drawers(spec_txt, n_col, row_i)
+            for d_lbl in row_drws:
+                if not any(_norm_key(x) == _norm_key(d_lbl) for x in created_drawers):
+                    created_drawers.append(d_lbl)
+    else:
+        n_drw = max(0, int(num_drawers))
+        n_row = max(1, math.ceil(n_drw / n_col)) if n_drw > 0 else 0
+        for idx in range(n_drw):
+            c_idx = idx // n_row
+            r_idx = idx % n_row
+            created_drawers.append(f"Ngăn {idx + 1} (C{c_idx + 1}-D{r_idx + 1})")
 
     st.session_state.temp_cabinet_map[clean_tu] = created_drawers
     st.session_state.cabinet_grid_cols = max(int(st.session_state.get("cabinet_grid_cols", 2)), n_col)
     _refresh_layout_df()
-    return True, f"Đã tạo Tủ '{clean_tu}' với {n_drw} ngăn (bố trí {n_col} cột)."
+    return True, f"Đã tạo Tủ '{clean_tu}' với {len(created_drawers)} ngăn (bố trí {n_col} cột)."
 
 
-def add_single_drawer(tu_name: str, ngan_name: str, col_idx: int = 1, row_idx: int = 1) -> tuple[bool, str]:
+def add_single_drawer(
+    tu_name: str,
+    ngan_name: str,
+    col_idx: int = 1,
+    row_idx: int = 1,
+    col_end: int | None = None,
+) -> tuple[bool, str]:
     tu_clean = (tu_name or "").strip()
     if not tu_clean or tu_clean not in st.session_state.temp_cabinet_map:
         return False, "Vui lòng chọn Tủ hợp lệ trước khi thêm Ngăn."
@@ -505,10 +599,13 @@ def add_single_drawer(tu_name: str, ngan_name: str, col_idx: int = 1, row_idx: i
     if not raw_ngan or raw_ngan == "Chưa phân ngăn":
         return False, "Tên Ngăn không hợp lệ."
 
-    c_parsed, r_parsed = extract_cd_coords(raw_ngan)
-    c_final = c_parsed if c_parsed is not None else max(1, int(col_idx))
-    r_final = r_parsed if r_parsed is not None else max(1, int(row_idx))
-    coord_tag = f"(C{c_final}-D{r_final})"
+    c1_p, c2_p, r_p = parse_drawer_span(raw_ngan)
+    c1_final = c1_p if c1_p is not None else max(1, int(col_idx))
+    r_final = r_p if r_p is not None else max(1, int(row_idx))
+    c2_raw = c2_p if c2_p is not None else (int(col_end) if col_end is not None else c1_final)
+    c2_final = max(c1_final, c2_raw)
+
+    coord_tag = f"(C{c1_final}-D{r_final})" if c2_final == c1_final else f"(C{c1_final}-{c2_final}-D{r_final})"
     ngan_clean = build_drawer_name(raw_ngan, coord_tag)
 
     ngan_list = st.session_state.temp_cabinet_map[tu_clean]
@@ -516,6 +613,7 @@ def add_single_drawer(tu_name: str, ngan_name: str, col_idx: int = 1, row_idx: i
         return False, f"Ngăn '{ngan_clean}' đã tồn tại trong '{tu_clean}'."
 
     ngan_list.append(ngan_clean)
+    st.session_state.cabinet_grid_cols = max(int(st.session_state.get("cabinet_grid_cols", 2)), c2_final)
     _refresh_layout_df()
     return True, f"Đã thêm Ngăn '{ngan_clean}' vào '{tu_clean}'."
 
@@ -571,7 +669,7 @@ def delete_cabinet(tu_name: str) -> tuple[bool, str]:
 
 
 def rename_drawer_prefix(tu_name: str, old_ngan: str, new_prefix: str) -> tuple[bool, str]:
-    """Chỉ sửa phần tên ngăn phía trước, giữ nguyên phần tọa độ (C...-D...) cố định."""
+    """Chỉ sửa phần tên ngăn phía trước, giữ nguyên phần tọa độ / merge cột cố định."""
     tu_clean = (tu_name or "").strip()
     old_clean = (old_ngan or "").strip()
     if not tu_clean or tu_clean not in st.session_state.temp_cabinet_map:
@@ -643,7 +741,7 @@ def delete_drawer(tu_name: str, ngan_name: str) -> tuple[bool, str]:
 
 
 # ==========================================
-# 3. LỌC & MÔ PHỎNG TRỰC QUAN ĐÚNG TỌA ĐỘ C - D
+# 3. LỌC & MÔ PHỎNG TRỰC QUAN ĐÚNG TỌA ĐỘ & MERGE CỘT
 # ==========================================
 def filter_by_columns_duckdb(
     so_ct_q: str,
@@ -841,19 +939,26 @@ def render_visual_map(
         is_cab_hit = active_cab is not None and cab_name == active_cab
         box_cls = "cab-box-active" if is_cab_hit else "cab-box"
 
-        coord_lookup: dict[str, tuple[int, int]] = {}
+        span_lookup: dict[str, tuple[int, int, int]] = {}
         cab_grid_cols = base_cols_ui
         if not cab_ldf.empty:
-            cab_grid_cols = max(cab_grid_cols, int(pd.to_numeric(cab_ldf["Số cột lưới"], errors="coerce").max() or base_cols_ui))
+            cab_grid_cols = max(
+                cab_grid_cols,
+                int(pd.to_numeric(cab_ldf["Số cột lưới"], errors="coerce").max() or base_cols_ui),
+            )
             for _, lr in cab_ldf.iterrows():
                 d_lbl = str(lr.get("Ngăn", "") or "").strip()
                 if d_lbl and d_lbl != "Chưa phân ngăn":
-                    c_num = int(pd.to_numeric(lr.get("Cột", 1), errors="coerce") or 1)
-                    r_num = int(pd.to_numeric(lr.get("Dòng", 1), errors="coerce") or 1)
-                    coord_lookup[d_lbl] = (max(1, c_num), max(1, r_num))
+                    c1_p, c2_p, d_p = parse_drawer_span(d_lbl)
+                    c1_n = max(1, int(pd.to_numeric(lr.get("Cột", 1), errors="coerce") or 1))
+                    d_n = max(1, int(pd.to_numeric(lr.get("Dòng", 1), errors="coerce") or 1))
+                    c2_n = max(c1_n, int(c2_p or c1_n))
+                    if c1_p is not None and d_p is not None:
+                        c1_n, d_n = c1_p, d_p
+                    span_lookup[d_lbl] = (c1_n, c2_n, d_n)
 
         cfg_drws = get_temp_drawers(cab_name)
-        ldf_drws = [d for d in coord_lookup.keys()]
+        ldf_drws = list(span_lookup.keys())
         db_drws = sorted(cab_sub["ngan"].unique().tolist()) if not cab_sub.empty else []
 
         ordered_drws: list[str] = []
@@ -873,37 +978,47 @@ def render_visual_map(
         if only_active_drw and not ordered_drws:
             continue
 
-        resolved_coords: list[tuple[int | None, int | None]] = []
+        resolved_spans: list[tuple[int | None, int | None, int | None]] = []
         for d in ordered_drws:
-            if d in coord_lookup:
-                resolved_coords.append(coord_lookup[d])
+            if d in span_lookup:
+                resolved_spans.append(span_lookup[d])
             else:
-                resolved_coords.append(extract_cd_coords(d))
+                c1_p, c2_p, d_p = parse_drawer_span(d)
+                resolved_spans.append((c1_p, c2_p, d_p))
 
-        explicit_cols = [c for c, _ in resolved_coords if c is not None]
-        explicit_rows = [r for _, r in resolved_coords if r is not None]
-        unplaced_count = sum(1 for c, r in resolved_coords if c is None or r is None)
+        explicit_cols = [max(c1, c2) for c1, c2, _ in resolved_spans if c1 is not None and c2 is not None]
+        explicit_rows = [r for _, _, r in resolved_spans if r is not None]
+        unplaced_count = sum(1 for c1, _, r in resolved_spans if c1 is None or r is None)
         max_c = max([cab_grid_cols] + explicit_cols)
         fallback_rows = max(1, math.ceil(unplaced_count / max_c)) if unplaced_count > 0 else 1
         max_r = max([fallback_rows] + explicit_rows)
 
-        occupied: set[tuple[int, int]] = {
-            (c_val, r_val) for c_val, r_val in resolved_coords if c_val is not None and r_val is not None
-        }
+        occupied: set[tuple[int, int]] = set()
+        for c1_v, c2_v, r_v in resolved_spans:
+            if c1_v is not None and c2_v is not None and r_v is not None:
+                for cc in range(c1_v, min(max_c, c2_v) + 1):
+                    occupied.add((cc, r_v))
+
         free_slots = [
             (c_i, r_i)
-            for c_i in range(1, max_c + 1)
             for r_i in range(1, max_r + 1)
+            for c_i in range(1, max_c + 1)
             if (c_i, r_i) not in occupied
         ]
         free_iter = iter(free_slots)
 
         cells_html = []
-        for drw_name, (c_exp, r_exp) in zip(ordered_drws, resolved_coords):
-            if c_exp is not None and r_exp is not None:
-                c_pos, r_pos = c_exp, r_exp
+        for drw_name, (c1_exp, c2_exp, r_exp) in zip(ordered_drws, resolved_spans):
+            if c1_exp is not None and c2_exp is not None and r_exp is not None:
+                c1_pos = min(max_c, c1_exp)
+                c2_pos = min(max_c, max(c1_pos, c2_exp))
+                r_pos = r_exp
             else:
-                c_pos, r_pos = next(free_iter, (1, 1))
+                c1_pos, r_pos = next(free_iter, (1, 1))
+                c2_pos = c1_pos
+
+            grid_col_css = f"{c1_pos} / {c2_pos + 1}" if c2_pos > c1_pos else f"{c1_pos}"
+            span_badge = f" (Merge {c2_pos - c1_pos + 1} cột)" if c2_pos > c1_pos else ""
 
             drw_sub = cab_sub[cab_sub["ngan"] == drw_name] if not cab_sub.empty else pd.DataFrame()
             is_drw_hit = is_cab_hit and active_drw is not None and drw_name == active_drw
@@ -924,8 +1039,8 @@ def render_visual_map(
                 pills.append('<span class="binder-pill" style="color:#64748b;">(Trống)</span>')
 
             cells_html.append(
-                f'<div class="{drw_cls}" style="grid-column:{c_pos};grid-row:{r_pos};">'
-                f'<div style="font-weight:700;color:#0f172a;">🗄️ {drw_name}{hit_badge}</div>'
+                f'<div class="{drw_cls}" style="grid-column:{grid_col_css};grid-row:{r_pos};">'
+                f'<div style="font-weight:700;color:#0f172a;">🗄️ {drw_name}{span_badge}{hit_badge}</div>'
                 f'<div style="margin-top:6px;">{"".join(pills)}</div>'
                 f"</div>"
             )
@@ -1281,10 +1396,10 @@ with tab_binders:
 
         st.divider()
 
-        # --- PHẦN 2: TẠO, ĐỔI TÊN, XÓA TỦ & NGĂN (GIỮ CỐ ĐỊNH TỌA ĐỘ C - D) ---
+        # --- PHẦN 2: TẠO, ĐỔI TÊN, XÓA TỦ & NGĂN (GIỮ CỐ ĐỊNH TỌA ĐỘ & MERGE CỘT) ---
         st.subheader("2. Tạo, Đổi tên & Xóa Tủ – Ngăn (đồng bộ trực tiếp sheet so_do_tu_ngan)")
         st.caption(
-            "Phần (C...-D...) xác định vị trí cột và dòng của ngăn trong tủ nên được giữ cố định; khi đổi tên ngăn chỉ sửa phần tên phía trước."
+            "Phần (C...-D...) / (C1-6-D1) xác định vị trí cột, merge cột và dòng nên được giữ cố định; khi đổi tên ngăn chỉ sửa phần tên phía trước."
         )
 
         st.markdown(
@@ -1333,17 +1448,56 @@ with tab_binders:
                 )
             with t_c3:
                 new_cab_col_cnt = int(
-                    st.number_input("Số cột bảng:", min_value=1, max_value=8, value=2, step=1, key="input_new_cab_col_cnt")
+                    st.number_input("Số cột bảng:", min_value=1, max_value=8, value=6, step=1, key="input_new_cab_col_cnt")
                 )
             with t_c4:
                 st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
-                if st.button("Tạo Tủ & Ngăn", type="primary", key="btn_create_temp_cab", use_container_width=True):
-                    ok, msg = create_cabinet_with_drawers(new_cab_name, new_cab_drw_cnt, new_cab_col_cnt)
-                    if ok:
-                        st.success(msg)
-                        st.rerun()
-                    else:
-                        st.error(msg)
+                create_clicked = st.button("Tạo Tủ & Ngăn", type="primary", key="btn_create_temp_cab", use_container_width=True)
+
+            use_custom_rows = st.checkbox(
+                "Tùy biến số ngăn & merge cột theo từng dòng",
+                value=False,
+                key="chk_use_custom_rows",
+            )
+
+            active_specs: list[str] | None = None
+            if use_custom_rows:
+                st.caption(
+                    "Cú pháp từng dòng (cách nhau bằng dấu phẩy): nhập `6` để chia đều 6 cột; nhập `1-6` để merge cột 1..6; "
+                    "nhập `1-3, 4-5, 6` để tạo 3 ngăn (merge 1–3, merge 4–5, cột 6); nhập `1, 5-6` để tạo 2 ngăn (cột 1, merge 5–6)."
+                )
+                specs_list = st.session_state.custom_row_specs
+                for r_idx in range(len(specs_list)):
+                    rc1, rc2 = st.columns([5.2, 0.8])
+                    with rc1:
+                        specs_list[r_idx] = st.text_input(
+                            f"Dòng {r_idx + 1}:",
+                            value=specs_list[r_idx],
+                            key=f"custom_row_spec_input_{r_idx}",
+                        )
+                    with rc2:
+                        st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
+                        if len(specs_list) > 1 and st.button("🗑️", key=f"del_custom_row_{r_idx}"):
+                            specs_list.pop(r_idx)
+                            st.rerun()
+
+                if st.button("➕ Thêm dòng cấu hình", key="btn_add_custom_row"):
+                    specs_list.append(str(new_cab_col_cnt))
+                    st.rerun()
+                active_specs = specs_list
+
+            if create_clicked:
+                ok, msg = create_cabinet_with_drawers(
+                    new_cab_name,
+                    new_cab_drw_cnt,
+                    new_cab_col_cnt,
+                    custom_row_specs=active_specs,
+                )
+                if ok:
+                    st.success(msg)
+                    st.rerun()
+                else:
+                    st.error(msg)
 
         mgmt_left, mgmt_right = st.columns(2, border=True)
 
@@ -1384,7 +1538,7 @@ with tab_binders:
             st.markdown(f"**🗄️ Quản lý Ngăn thuộc '{selected_cab}' (Thêm / Đổi tên phần trước / Xóa Ngăn)**")
             drws_of_cab = get_temp_drawers(selected_cab) if temp_cabs else []
 
-            add_d_in, add_c_in, add_r_in, add_d_btn = st.columns([1.8, 0.7, 0.7, 1.0])
+            add_d_in, add_c_in, add_c2_in, add_r_in, add_d_btn = st.columns([1.6, 0.65, 0.75, 0.65, 1.0])
             with add_d_in:
                 add_drw_name = st.text_input(
                     "Tên ngăn mới:",
@@ -1393,7 +1547,11 @@ with tab_binders:
                 )
             with add_c_in:
                 add_col_num = int(
-                    st.number_input("Cột (C):", min_value=1, max_value=8, value=1, step=1, key="input_add_drw_col")
+                    st.number_input("Từ cột:", min_value=1, max_value=8, value=1, step=1, key="input_add_drw_col")
+                )
+            with add_c2_in:
+                add_col2_num = int(
+                    st.number_input("Đến cột:", min_value=1, max_value=8, value=1, step=1, key="input_add_drw_col2")
                 )
             with add_r_in:
                 add_row_num = int(
@@ -1402,7 +1560,7 @@ with tab_binders:
             with add_d_btn:
                 st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
                 if st.button("➕ Thêm Ngăn", disabled=(not temp_cabs), key="btn_add_single_drw", use_container_width=True):
-                    ok, msg = add_single_drawer(selected_cab, add_drw_name, add_col_num, add_row_num)
+                    ok, msg = add_single_drawer(selected_cab, add_drw_name, add_col_num, add_row_num, col_end=add_col2_num)
                     if ok:
                         st.success(msg)
                         st.rerun()
@@ -1416,7 +1574,7 @@ with tab_binders:
             )
             cur_prefix, cur_coord_tag = split_drawer_name(selected_drw if drws_of_cab else "")
 
-            rn_pre_col, rn_tag_col, rn_d_btn, dl_d_btn = st.columns([1.5, 0.85, 0.95, 0.85])
+            rn_pre_col, rn_tag_col, rn_d_btn, dl_d_btn = st.columns([1.5, 0.95, 0.95, 0.85])
             with rn_pre_col:
                 rename_prefix_val = st.text_input(
                     "Tên ngăn (chỉ sửa phần này):",
@@ -1448,13 +1606,6 @@ with tab_binders:
                         st.rerun()
                     else:
                         st.error(msg)
-
-        if temp_cabs:
-            summary_items = [
-                f"**{t}**: {', '.join(get_temp_drawers(t)) if get_temp_drawers(t) else '(chưa có ngăn)'}"
-                for t in temp_cabs
-            ]
-            st.info("🗂️ **Danh sách Tủ – Ngăn hiện có:**  " + "  |  ".join(summary_items))
 
         st.divider()
 
