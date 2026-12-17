@@ -27,7 +27,89 @@ STANDARD_COLS = [
 ]
 
 LAYOUT_COLS = ["Tủ", "Ngăn", "Cột", "Dòng", "Số cột lưới"]
-SPAN_PATTERN = re.compile(r"\(\s*C(\d+)(?:\s*[-–]\s*C?(\d+))?\s*[-–]\s*D(\d+)\s*\)", re.IGNORECASE)
+ROW_SPAN_PATTERN = re.compile(r"\(\s*C(\d+)(?:\s*[-–]\s*C?(\d+))?\s*[-–]\s*D(\d+)(?:\s*[-–]\s*D?(\d+))?\s*\)", re.IGNORECASE)
+
+
+def parse_drawer_box(drawer_label: str) -> tuple[int | None, int | None, int | None, int | None]:
+    """Trả về (c_start, c_end, d_start, d_end) hỗ trợ cả gộp ngang (C1-6-D1) và gộp dọc (C1-D1-4)."""
+    s = str(drawer_label or "").strip()
+    m = ROW_SPAN_PATTERN.search(s)
+    if m:
+        c1 = int(m.group(1))
+        c2 = int(m.group(2)) if m.group(2) is not None else c1
+        d1 = int(m.group(3))
+        d2 = int(m.group(4)) if m.group(4) is not None else d1
+        if c1 >= 1 and c2 >= c1 and d1 >= 1 and d2 >= d1:
+            return c1, c2, d1, d2
+    return None, None, None, None
+
+
+def infer_rows_from_col_specs(custom_col_specs: list[str] | None, fallback_rows: int = 4) -> int:
+    """Tự suy ra số dòng tối đa từ cấu hình từng cột."""
+    if not custom_col_specs:
+        return max(1, int(fallback_rows or 4))
+    max_r = 1
+    for txt in custom_col_specs:
+        s = (txt or "").strip()
+        if not s:
+            continue
+        parts = [p.strip() for p in s.split(",") if p.strip()]
+        if len(parts) == 1 and re.fullmatch(r"\d+", parts[0]):
+            max_r = max(max_r, int(parts[0]))
+        for part in parts:
+            m_rng = re.fullmatch(r"(\d+)\s*[-–]\s*(\d+)", part)
+            if m_rng:
+                max_r = max(max_r, int(m_rng.group(1)), int(m_rng.group(2)))
+            elif re.fullmatch(r"\d+", part):
+                max_r = max(max_r, int(part))
+    return max(1, min(20, max_r))
+
+
+def parse_col_spec_to_drawers(spec_text: str, num_rows: int, col_idx: int) -> list[str]:
+    """
+    Chuyển cấu hình 1 cột thành danh sách tên ngăn có tọa độ & merge dọc (D...):
+    - '4' -> 4 ngăn chia đều dòng 1..4 trên cột col_idx
+    - '1-4' -> 1 ngăn merge dòng 1..4 trên cột col_idx -> '(C{col_idx}-D1-4)'
+    - '1-2, 3-4' -> 2 ngăn trên cột col_idx: dòng 1–2 và dòng 3–4
+    - '1, 3-4' -> ngăn dòng 1 và ngăn merge dòng 3–4 trên cột col_idx
+    """
+    txt = (spec_text or "").strip()
+    n_row = max(1, int(num_rows))
+    if not txt:
+        return []
+
+    parts = [p.strip() for p in txt.split(",") if p.strip()]
+    if len(parts) == 1 and re.fullmatch(r"\d+", parts[0]):
+        cnt = int(parts[0])
+        if cnt <= 0:
+            return []
+        base_h = max(1, n_row // cnt)
+        rem = max(0, n_row - base_h * cnt)
+        out: list[str] = []
+        cur_r = 1
+        for i in range(cnt):
+            h = base_h + (1 if i < rem else 0)
+            r_end = min(n_row, cur_r + h - 1)
+            tag = f"(C{col_idx}-D{cur_r})" if cur_r == r_end else f"(C{col_idx}-D{cur_r}-{r_end})"
+            out.append(f"Ngăn C{col_idx}.{i + 1} {tag}")
+            cur_r = r_end + 1
+        return out
+
+    out = []
+    for i, part in enumerate(parts):
+        m_rng = re.fullmatch(r"(\d+)\s*[-–]\s*(\d+)", part)
+        if m_rng:
+            r1, r2 = int(m_rng.group(1)), int(m_rng.group(2))
+            if r1 > r2:
+                r1, r2 = r2, r1
+            r1 = max(1, min(n_row, r1))
+            r2 = max(r1, min(n_row, r2))
+            tag = f"(C{col_idx}-D{r1})" if r1 == r2 else f"(C{col_idx}-D{r1}-{r2})"
+            out.append(f"Ngăn C{col_idx}.{i + 1} {tag}")
+        elif re.fullmatch(r"\d+", part):
+            r1 = max(1, min(n_row, int(part)))
+            out.append(f"Ngăn C{col_idx}.{i + 1} (C{col_idx}-D{r1})")
+    return out
 
 
 # ==========================================
@@ -145,6 +227,12 @@ if "custom_row_specs" not in st.session_state:
         "6",
         "1-3, 4-5, 6",
         "1, 5-6",
+    ]
+if "custom_col_specs" not in st.session_state:
+    st.session_state.custom_col_specs = [
+        "1-4",
+        "4",
+        "1-2, 3-4",
     ]
 
 
@@ -566,15 +654,15 @@ def _refresh_layout_df():
         st.session_state.temp_cabinet_map,
         default_cols=int(st.session_state.get("cabinet_grid_cols", 2)),
     )
-
-
+    
 def create_cabinet_with_drawers(
     tu_name: str,
     num_drawers: int,
     num_cols: int = 2,
     custom_row_specs: list[str] | None = None,
+    custom_col_specs: list[str] | None = None,
 ) -> tuple[bool, str]:
-    """Tạo Tủ mới: hỗ trợ chia đều theo số ngăn hoặc tùy biến từng dòng + merge cột."""
+    """Tạo Tủ mới: hỗ trợ chia đều, tùy biến theo từng dòng (merge ngang) hoặc theo từng cột (merge dọc)."""
     clean_tu = " ".join((tu_name or "").strip().split())
     if not clean_tu:
         return False, "Vui lòng nhập tên Tủ."
@@ -584,16 +672,25 @@ def create_cabinet_with_drawers(
         if _norm_key(existing_tu) == _norm_key(clean_tu):
             return False, f"Tên Tủ '{existing_tu}' đã tồn tại (không được trùng tên Tủ)."
 
-    n_col = max(1, int(num_cols))
     created_drawers: list[str] = []
 
-    if custom_row_specs is not None:
+    if custom_col_specs is not None:
+        n_col = max(1, len(custom_col_specs))
+        n_row = infer_rows_from_col_specs(custom_col_specs, fallback_rows=4)
+        for col_i, spec_txt in enumerate(custom_col_specs, start=1):
+            col_drws = parse_col_spec_to_drawers(spec_txt, n_row, col_i)
+            for d_lbl in col_drws:
+                if not any(_norm_key(x) == _norm_key(d_lbl) for x in created_drawers):
+                    created_drawers.append(d_lbl)
+    elif custom_row_specs is not None:
+        n_col = max(1, int(num_cols))
         for row_i, spec_txt in enumerate(custom_row_specs, start=1):
             row_drws = parse_row_spec_to_drawers(spec_txt, n_col, row_i)
             for d_lbl in row_drws:
                 if not any(_norm_key(x) == _norm_key(d_lbl) for x in created_drawers):
                     created_drawers.append(d_lbl)
     else:
+        n_col = max(1, int(num_cols))
         n_drw = max(0, int(num_drawers))
         n_row = max(1, math.ceil(n_drw / n_col)) if n_drw > 0 else 0
         for idx in range(n_drw):
@@ -605,7 +702,6 @@ def create_cabinet_with_drawers(
     st.session_state.cabinet_grid_cols = max(int(st.session_state.get("cabinet_grid_cols", 2)), n_col)
     _refresh_layout_df()
     return True, f"Đã tạo Tủ '{clean_tu}' với {len(created_drawers)} ngăn (bố trí {n_col} cột)."
-
 
 def add_single_drawer(
     tu_name: str,
@@ -834,7 +930,6 @@ def filter_by_columns_duckdb(
     out = query_sql(sql, params)
     return out.reset_index(drop=True), True, None
 
-
 def render_visual_map(
     active_cab: str | None = None,
     active_drw: str | None = None,
@@ -845,7 +940,7 @@ def render_visual_map(
     num_cols_grid: int | None = None,
     highlight_binders: set[str] | None = None,
 ):
-    """Sơ đồ giữ nguyên tọa độ Cột/Dòng/merge từ layout_df; ẩn 'Chưa phân tủ' nếu không có chứng từ/ngăn."""
+    """Sơ đồ giữ nguyên tọa độ Cột/Dòng/merge từ layout_df; hỗ trợ gộp ngang (colEnd) & gộp dọc (rowEnd)."""
     agg_map = query_sql(
         """
         SELECT
@@ -874,7 +969,6 @@ def render_visual_map(
     cabinets_payload = []
     for cab_name in cabs:
         cab_sub = agg_map[agg_map["tu"] == cab_name] if not agg_map.empty else pd.DataFrame()
-        # Ẩn mục 'Chưa phân tủ' nếu không có số chứng từ nào
         if cab_name == "Chưa phân tủ":
             total_so_ct = int(cab_sub["so_ct_n"].sum()) if not cab_sub.empty else 0
             if total_so_ct <= 0:
@@ -889,7 +983,7 @@ def render_visual_map(
             for _, lr in cab_ldf.iterrows():
                 d_lbl = str(lr.get("Ngăn", "") or "").strip()
                 if d_lbl and d_lbl != "Chưa phân ngăn":
-                    c1_p, c2_p, d_p = parse_drawer_span(d_lbl)
+                    c1_p, c2_p, d_p, _ = parse_drawer_box(d_lbl)
                     c1_n = max(1, int(pd.to_numeric(lr.get("Cột", 1), errors="coerce") or 1))
                     d_n = max(1, int(pd.to_numeric(lr.get("Dòng", 1), errors="coerce") or 1))
                     c2_n = max(c1_n, int(c2_p or c1_n))
@@ -912,33 +1006,51 @@ def render_visual_map(
             ]
         if only_active_drw and not ordered_drws:
             continue
-        # Nếu là 'Chưa phân tủ' mà không có ngăn hiển thị nào thì bỏ qua để không vẽ khung trống
         if cab_name == "Chưa phân tủ" and not ordered_drws:
             continue
 
-        resolved_spans = [span_lookup[d] if d in span_lookup else parse_drawer_span(d) for d in ordered_drws]
-        explicit_cols = [max(c1, c2) for c1, c2, _ in resolved_spans if c1 is not None and c2 is not None]
-        explicit_rows = [r for _, _, r in resolved_spans if r is not None]
-        unplaced_count = sum(1 for c1, _, r in resolved_spans if c1 is None or r is None)
+        # --- ĐOẠN CẬP NHẬT HỖ TRỢ GỘP DỌC (rowEnd) ---
+        resolved_boxes = [span_lookup[d] if d in span_lookup else parse_drawer_box(d)[:3] for d in ordered_drws]
+        explicit_cols = [max(c1, c2) for c1, c2, _ in resolved_boxes if c1 is not None and c2 is not None]
+        explicit_rows = []
+        for d_name, (_, _, r_v) in zip(ordered_drws, resolved_boxes):
+            _, _, d1_b, d2_b = parse_drawer_box(d_name)
+            if d2_b is not None:
+                explicit_rows.append(d2_b)
+            elif r_v is not None:
+                explicit_rows.append(r_v)
+
+        unplaced_count = sum(1 for c1, _, r in resolved_boxes if c1 is None or r is None)
         max_c = max([cab_grid_cols] + explicit_cols)
         fallback_rows = max(1, math.ceil(unplaced_count / max_c)) if unplaced_count > 0 else 1
         max_r = max([fallback_rows] + explicit_rows)
+
         occupied: set[tuple[int, int]] = set()
-        for c1_v, c2_v, r_v in resolved_spans:
-            if c1_v is not None and c2_v is not None and r_v is not None:
+        for d_name, (c1_v, c2_v, r_v) in zip(ordered_drws, resolved_boxes):
+            _, _, d1_b, d2_b = parse_drawer_box(d_name)
+            r_start = d1_b if d1_b is not None else r_v
+            r_end = d2_b if d2_b is not None else r_start
+            if c1_v is not None and c2_v is not None and r_start is not None and r_end is not None:
                 for cc in range(c1_v, min(max_c, c2_v) + 1):
-                    occupied.add((cc, r_v))
+                    for rr in range(r_start, min(max_r, r_end) + 1):
+                        occupied.add((cc, rr))
+
         free_slots = [(c_i, r_i) for r_i in range(1, max_r + 1) for c_i in range(1, max_c + 1) if (c_i, r_i) not in occupied]
         free_iter = iter(free_slots)
         drawers_payload = []
-        for drw_name, (c1_exp, c2_exp, r_exp) in zip(ordered_drws, resolved_spans):
-            if c1_exp is not None and c2_exp is not None and r_exp is not None:
+        for drw_name, (c1_exp, c2_exp, r_exp) in zip(ordered_drws, resolved_boxes):
+            _, _, d1_b, d2_b = parse_drawer_box(drw_name)
+            r1_eff = d1_b if d1_b is not None else r_exp
+            r2_eff = d2_b if d2_b is not None else r1_eff
+            if c1_exp is not None and c2_exp is not None and r1_eff is not None and r2_eff is not None:
                 c1_pos = min(max_c, c1_exp)
                 c2_pos = min(max_c, max(c1_pos, c2_exp))
-                r_pos = r_exp
+                r_pos = r1_eff
+                r2_pos = max(r_pos, r2_eff)
             else:
                 c1_pos, r_pos = next(free_iter, (1, 1))
                 c2_pos = c1_pos
+                r2_pos = r_pos
             display_drw_name, _ = split_drawer_name(drw_name)
             if not display_drw_name:
                 display_drw_name = drw_name
@@ -948,12 +1060,17 @@ def render_visual_map(
                 for _, b_row in drw_sub.iterrows():
                     b_name = str(b_row["binder_show"])
                     binders.append({"name": b_name, "hit": bool(highlight_binders and b_name in highlight_binders)})
-            drawers_payload.append({"name": drw_name, "label": display_drw_name, "colStart": c1_pos, "colEnd": c2_pos, "row": r_pos, "binders": binders})
+            drawers_payload.append({
+                "name": drw_name,
+                "label": display_drw_name,
+                "colStart": c1_pos,
+                "colEnd": c2_pos,
+                "row": r_pos,
+                "rowEnd": r2_pos,
+                "binders": binders,
+            })
         cabinets_payload.append({"name": cab_name, "cols": max_c, "drawers": drawers_payload})
-
-    if not cabinets_payload:
-        st.info("Chưa có dữ liệu vị trí Tủ – Ngăn để mô phỏng.")
-        return
+        # --- HẾT ĐOẠN CẬP NHẬT ---
 
     component_dir = os.path.join(os.path.dirname(__file__), "cabinet_map_component")
     map_component = st.components.v1.declare_component("cabinet_map_interactive", path=component_dir)
@@ -1003,7 +1120,6 @@ def render_visual_map(
                 st.session_state.selected_map_cabinet = new_cab
                 st.session_state.selected_map_drawer = new_drawer
                 st.rerun()
-
 
 # ==========================================
 # 4. THANH TRÊN: TẢI FILE MẪU / UPLOAD / TẢI FILE VỀ PC
@@ -1351,71 +1467,124 @@ with tab_binders:
                 create_clicked = st.button("Tạo Tủ", type="primary", key="btn_create_temp_cab", use_container_width=True)
 
             use_custom_rows = st.checkbox(
-                "Tùy biến số ngăn & merge cột theo từng dòng",
+                "Tùy biến số ngăn & merge cột/dòng",
                 value=False,
                 key="chk_use_custom_rows",
             )
 
-            active_specs: list[str] | None = None
+            active_row_specs: list[str] | None = None
+            active_col_specs: list[str] | None = None
             inferred_cols = 2
-            if use_custom_rows:
-                st.caption(
-                    "Nhập cấu hình từng dòng (cách nhau bằng dấu phẩy): ví dụ `1-6` (1 ngăn merge cột 1–6), "
-                    "`6` (6 ngăn chia đều cột 1..6), `1-3, 4-5, 6` (3 ngăn cột 1–3, 4–5, 6), `1, 5-6` (2 ngăn cột 1 và 5–6)."
-                )
-                specs_list = st.session_state.custom_row_specs
-                for r_idx in range(len(specs_list)):
-                    rc1, rc2 = st.columns([5.2, 0.8])
-                    with rc1:
-                        st.text_input(
-                            f"Dòng {r_idx + 1}:",
-                            value=specs_list[r_idx],
-                            key=f"custom_row_spec_input_{r_idx}",
-                        )
-                    with rc2:
-                        st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
-                        if len(specs_list) > 1 and st.button("🗑️", key=f"del_custom_row_{r_idx}"):
-                            synced = [
-                                st.session_state.get(f"custom_row_spec_input_{i}", specs_list[i])
-                                for i in range(len(specs_list))
-                            ]
-                            synced.pop(r_idx)
-                            st.session_state.custom_row_specs = synced
-                            for i in range(len(synced)):
-                                st.session_state[f"custom_row_spec_input_{i}"] = synced[i]
-                            st.rerun()
 
-                if st.button("➕ Thêm dòng cấu hình", key="btn_add_custom_row"):
-                    synced = [
+            if use_custom_rows:
+                custom_axis = st.radio(
+                    "Tùy biến theo:",
+                    ["Theo từng dòng (merge cột)", "Theo từng cột (merge dòng)"],
+                    horizontal=True,
+                    key="custom_axis_mode",
+                )
+
+                if custom_axis == "Theo từng dòng (merge cột)":
+                    st.caption(
+                        "Nhập cấu hình từng dòng (cách nhau bằng dấu phẩy): ví dụ `1-6` (1 ngăn merge cột 1–6), "
+                        "`6` (6 ngăn chia đều cột 1..6), `1-3, 4-5, 6` (3 ngăn cột 1–3, 4–5, 6), `1, 5-6` (2 ngăn cột 1 và 5–6)."
+                    )
+                    specs_list = st.session_state.custom_row_specs
+                    for r_idx in range(len(specs_list)):
+                        rc1, rc2 = st.columns([5.2, 0.8])
+                        with rc1:
+                            st.text_input(
+                                f"Dòng {r_idx + 1}:",
+                                value=specs_list[r_idx],
+                                key=f"custom_row_spec_input_{r_idx}",
+                            )
+                        with rc2:
+                            st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
+                            if len(specs_list) > 1 and st.button("🗑️", key=f"del_custom_row_{r_idx}"):
+                                synced = [
+                                    st.session_state.get(f"custom_row_spec_input_{i}", specs_list[i])
+                                    for i in range(len(specs_list))
+                                ]
+                                synced.pop(r_idx)
+                                st.session_state.custom_row_specs = synced
+                                for i in range(len(synced)):
+                                    st.session_state[f"custom_row_spec_input_{i}"] = synced[i]
+                                st.rerun()
+
+                    if st.button("➕ Thêm dòng cấu hình", key="btn_add_custom_row"):
+                        synced = [
+                            st.session_state.get(f"custom_row_spec_input_{i}", specs_list[i])
+                            for i in range(len(specs_list))
+                        ]
+                        synced.append("6")
+                        st.session_state.custom_row_specs = synced
+                        st.rerun()
+
+                    active_row_specs = [
                         st.session_state.get(f"custom_row_spec_input_{i}", specs_list[i])
                         for i in range(len(specs_list))
                     ]
-                    synced.append("6")
-                    st.session_state.custom_row_specs = synced
-                    st.rerun()
+                    st.session_state.custom_row_specs = list(active_row_specs)
+                    inferred_cols = infer_cols_from_specs(active_row_specs, fallback_cols=6)
+                else:
+                    st.caption(
+                        "Nhập cấu hình từng cột (cách nhau bằng dấu phẩy): ví dụ `1-4` (1 ngăn merge dòng 1–4 trên cột đó), "
+                        "`4` (4 ngăn chia đều dòng 1..4), `1-2, 3-4` (2 ngăn dòng 1–2 và 3–4), `1, 3-4` (ngăn dòng 1 và gộp dòng 3–4)."
+                    )
+                    col_specs_list = st.session_state.custom_col_specs
+                    for c_idx in range(len(col_specs_list)):
+                        cc1, cc2 = st.columns([5.2, 0.8])
+                        with cc1:
+                            st.text_input(
+                                f"Cột {c_idx + 1}:",
+                                value=col_specs_list[c_idx],
+                                key=f"custom_col_spec_input_{c_idx}",
+                            )
+                        with cc2:
+                            st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
+                            if len(col_specs_list) > 1 and st.button("🗑️", key=f"del_custom_col_{c_idx}"):
+                                synced_c = [
+                                    st.session_state.get(f"custom_col_spec_input_{i}", col_specs_list[i])
+                                    for i in range(len(col_specs_list))
+                                ]
+                                synced_c.pop(c_idx)
+                                st.session_state.custom_col_specs = synced_c
+                                for i in range(len(synced_c)):
+                                    st.session_state[f"custom_col_spec_input_{i}"] = synced_c[i]
+                                st.rerun()
 
-                active_specs = [
-                    st.session_state.get(f"custom_row_spec_input_{i}", specs_list[i])
-                    for i in range(len(specs_list))
-                ]
-                st.session_state.custom_row_specs = list(active_specs)
-                inferred_cols = infer_cols_from_specs(active_specs, fallback_cols=6)
+                    if st.button("➕ Thêm cột cấu hình", key="btn_add_custom_col"):
+                        synced_c = [
+                            st.session_state.get(f"custom_col_spec_input_{i}", col_specs_list[i])
+                            for i in range(len(col_specs_list))
+                        ]
+                        synced_c.append("4")
+                        st.session_state.custom_col_specs = synced_c
+                        st.rerun()
+
+                    active_col_specs = [
+                        st.session_state.get(f"custom_col_spec_input_{i}", col_specs_list[i])
+                        for i in range(len(col_specs_list))
+                    ]
+                    st.session_state.custom_col_specs = list(active_col_specs)
+                    inferred_cols = len(active_col_specs)
             else:
                 st.caption("Tủ mới được tạo ở trạng thái chưa có ngăn. Dùng mục ‘Thêm Ngăn’ bên dưới để khai báo từng ngăn và tọa độ.")
 
             if create_clicked:
                 ok, msg = create_cabinet_with_drawers(
                     new_cab_name,
-                    0 if active_specs is None else len(active_specs),
+                    0 if (active_row_specs is None and active_col_specs is None) else len(active_row_specs or active_col_specs or []),
                     inferred_cols,
-                    custom_row_specs=active_specs,
+                    custom_row_specs=active_row_specs,
+                    custom_col_specs=active_col_specs,
                 )
                 if ok:
                     st.success(msg)
                     st.rerun()
                 else:
                     st.error(msg)
-
+        
         mgmt_left, mgmt_right = st.columns(2, border=True)
 
         with mgmt_left:
