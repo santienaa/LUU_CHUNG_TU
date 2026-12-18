@@ -131,12 +131,13 @@ body{
   overflow-wrap:anywhere;
 }
 
-/* Danh sách cuốn trong ngăn (1 cột/ngăn) */
+/* Danh sách cuốn trong ngăn: số cột tự tính theo độ rộng ngăn chuẩn */
 .binders{
-  display:flex;
-  flex-direction:column;
-  align-items:flex-start;
+  display:grid;
+  grid-template-columns:repeat(1,minmax(0,1fr));
   gap:calc(4px * var(--scale));
+  align-items:start;
+  align-content:start;
   padding-top:2px;
   min-height:0;
   flex:1 1 auto;
@@ -181,6 +182,7 @@ body{
 .binder.dragging{opacity:.35}
 
 .empty{
+  grid-column:1 / -1;
   font-size:calc(11px * var(--scale));
   color:#94a3b8;
   font-style:italic;
@@ -210,6 +212,21 @@ function prunePicked(){
   picked=picked.filter(x=>valid.has(keyOf(x.cabinet,x.drawer,x.binder)));
 }
 
+/* Lấy ngăn hẹp nhất toàn sơ đồ làm chuẩn (1 cột cuốn chứng từ) */
+function applyBinderColumns(){
+  const drawers=[...document.querySelectorAll('.drawer')];
+  if(!drawers.length)return;
+  const widths=drawers.map(el=>el.getBoundingClientRect().width).filter(w=>w>0);
+  if(!widths.length)return;
+  const minW=Math.min(...widths);
+  drawers.forEach(el=>{
+    const w=el.getBoundingClientRect().width;
+    const cols=Math.max(1,Math.floor((w+2)/minW));
+    const list=el.querySelector('.binders');
+    if(list)list.style.gridTemplateColumns=`repeat(${cols},minmax(0,1fr))`;
+  });
+}
+
 /* Tự động giảm tỉ lệ font/spacing nếu có tủ bị tràn ngang trong cặp 2 tủ */
 function autoScaleToFit(){
   const steps=[1,0.92,0.85,0.78,0.72];
@@ -223,6 +240,7 @@ function autoScaleToFit(){
     });
     if(!overflowed)break;
   }
+  applyBinderColumns();
   fit();
 }
 
@@ -316,7 +334,7 @@ function render(d){
   });
   root.append(gridCabs);
   const hint=document.createElement('div');hint.className='hint';
-  hint.textContent='Nhấp xem cuốn · Ctrl/Cmd+Nhấp chọn nhiều cuốn · Kéo thả để chuyển vị trí (1 cột/ngăn).';
+  hint.textContent='Nhấp xem cuốn · Ctrl/Cmd+Nhấp chọn nhiều cuốn · Kéo thả để chuyển vị trí (tự chia cột theo độ rộng ngăn).';
   root.append(hint);
   requestAnimationFrame(autoScaleToFit);
 }
