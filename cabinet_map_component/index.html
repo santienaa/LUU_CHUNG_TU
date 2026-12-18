@@ -9,15 +9,16 @@ body{margin:0;font-family:Arial,sans-serif;color:#172033;background:transparent;
 .cab {
   border: 1.5px solid #94a3b8;
   border-radius: 14px;
-  padding: 0 12px 12px;
-  background: linear-gradient(180deg, #f1f5f9 0%, #f8fafc 44px, #eef3f8 100%);
+  padding: 0 14px 16px;
+  background: linear-gradient(180deg, #f1f5f9 0%, #f8fafc 46px, #eef3f8 100%);
   box-shadow: 0 4px 14px rgba(15, 23, 42, 0.06);
   min-width: 0;
   width: fit-content;
   max-width: 100%;
   flex: 0 0 auto;
   overflow: hidden;
-  transition: border-color 0.16s ease, box-shadow 0.16s ease, background 0.16s ease;}
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, background 0.16s ease;
+}
 .cab:hover {
   border-color: #475569;
   box-shadow: 0 8px 22px rgba(15, 23, 42, 0.12);}
@@ -35,15 +36,21 @@ cab.style.maxWidth='100%';
   letter-spacing: 0.3px;
   color: #0f172a;
   background: #e2e8f0;
-  margin: 0 -12px 10px;
-  padding: 9px 14px;
+  margin: 0 -14px 16px;
+  padding: 10px 16px;
   border-bottom: 1px solid #cbd5e1;
   overflow-wrap: anywhere;
-  transition: background-color 0.16s ease, color 0.16s ease;}
+  transition: background-color 0.16s ease, color 0.16s ease;
+}
 .cab:hover .cabtitle {background: #cbd5e1;color: #020617;}
 
   
-.drawers{display:grid;gap:6px;grid-auto-rows:minmax(0,1fr);align-items:stretch;}
+.drawers {
+  display: grid;
+  gap: 11px;
+  grid-auto-rows: minmax(0, 1fr);
+  align-items: stretch;
+}
 .drawer {
   border: 1px solid #b6c3d1;
   border-radius: 9px;
