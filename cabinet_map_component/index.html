@@ -1,15 +1,362 @@
-<!doctype html><html><head><meta charset="utf-8"><style>
-*{box-sizing:border-box}body{margin:0;font-family:Arial,sans-serif;color:#172033;background:transparent}.cabins{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.cab{border:1.5px solid #cbd5e1;border-radius:13px;padding:12px;background:linear-gradient(145deg,#f8fafc,#eef3f8);min-width:0;transition:box-shadow .22s,border-color .22s}.cab:hover{border-color:#8da7c4;box-shadow:0 5px 18px #64748b20}.cabtitle{text-align:center;font-weight:700;padding:4px 4px 10px;border-bottom:1px solid #d5dde7;margin-bottom:10px}.drawers{display:grid;gap:8px}.drawer{border:1px solid #aab8c8;border-radius:9px;padding:8px;background:linear-gradient(135deg,#eaf0f6,#f8fafc);min-width:0;transition:background .22s,border-color .22s,box-shadow .22s}.drawer.over{background:linear-gradient(135deg,#dceafe,#edf5ff);border:1px dashed #4f83c2;box-shadow:inset 0 0 0 2px #7da7d522}.drawerhead{font-size:13px;font-weight:700;margin-bottom:6px}.binders{display:flex;flex-wrap:wrap;gap:5px;min-height:25px}.binder{font-size:11px;line-height:1.25;padding:5px 7px;border:1px solid #d5dde7;border-radius:7px;background:linear-gradient(135deg,#fff,#f4f7fb);cursor:grab;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis;transition:transform .18s,background .22s,border-color .22s,box-shadow .22s}.binder:hover{transform:translateY(-2px);background:linear-gradient(135deg,#e4f2ff,#f2f8ff);border-color:#78a9d8;box-shadow:0 3px 9px #4777a322}.binder.hit{background:linear-gradient(120deg,#fff4d6,#ffefd0,#fff8e8);border-color:#d6a94b;box-shadow:0 0 0 1px #d6a94b35}.binder.selected{outline:2px solid #5b8fc4;outline-offset:1px}.binder.dragging{opacity:.35}.empty{font-size:11px;color:#8492a3;font-style:italic}.hint{font-size:11px;color:#64748b;margin-top:9px}@media(max-width:700px){.cabins{grid-template-columns:1fr}}
-</style></head><body><div id="root"></div><script>
-let eventSeq=0;const send=(value)=>parent.postMessage({isStreamlitMessage:true,type:'streamlit:setComponentValue',value:{...value,eventId:Date.now()+'-'+(++eventSeq)}},'*');
-const ready=()=>parent.postMessage({isStreamlitMessage:true,type:'streamlit:componentReady',apiVersion:1},'*');
-const height=()=>parent.postMessage({isStreamlitMessage:true,type:'streamlit:setFrameHeight',height:document.body.scrollHeight+8},'*');
-let current=null;
-function render(data){current=data;const root=document.getElementById('root');root.innerHTML='';const cabins=document.createElement('div');cabins.className='cabins';
-(data.cabinets||[]).forEach(c=>{const cab=document.createElement('section');cab.className='cab';const title=document.createElement('div');title.className='cabtitle';title.textContent='🗄️ '+c.name;cab.append(title);const grid=document.createElement('div');grid.className='drawers';grid.style.gridTemplateColumns=`repeat(${c.cols},minmax(0,1fr))`;
-(c.drawers||[]).forEach(d=>{const box=document.createElement('div');box.className='drawer';box.style.gridColumn=d.colStart+(d.colEnd>d.colStart?` / ${d.colEnd+1}`:'');box.style.gridRow=d.row+(d.rowEnd>d.row?` / ${d.rowEnd+1}`:'');box.dataset.cab=c.name;box.dataset.drawer=d.name;const head=document.createElement('div');head.className='drawerhead';head.textContent='🚪 '+d.label;box.append(head);const items=document.createElement('div');items.className='binders';items.dataset.cab=c.name;items.dataset.drawer=d.name;
-if(!d.binders.length){const empty=document.createElement('span');empty.className='empty';empty.textContent='(Trống)';items.append(empty)}
-d.binders.forEach(b=>{const el=document.createElement('div');el.className='binder'+(b.hit?' hit':'')+(data.selected&&data.selected.binder===b.name&&data.selected.cabinet===c.name&&data.selected.drawer===d.name?' selected':'');el.textContent='📘 '+b.name;el.title=b.name;el.draggable=true;el.dataset.name=b.name;el.dataset.cab=c.name;el.dataset.drawer=d.name;el.addEventListener('click',()=>send({action:'select',binder:b.name,cabinet:c.name,drawer:d.name}));el.addEventListener('dragstart',e=>{e.dataTransfer.setData('text/plain',JSON.stringify({name:b.name,cabinet:c.name,drawer:d.name}));e.dataTransfer.effectAllowed='move';el.classList.add('dragging')});el.addEventListener('dragend',()=>el.classList.remove('dragging'));items.append(el)});
-box.addEventListener('dragover',e=>{e.preventDefault();box.classList.add('over')});box.addEventListener('dragleave',e=>{if(!box.contains(e.relatedTarget))box.classList.remove('over')});box.addEventListener('drop',e=>{e.preventDefault();box.classList.remove('over');try{const src=JSON.parse(e.dataTransfer.getData('text/plain'));if(src.cabinet!==c.name||src.drawer!==d.name)send({action:'move',binder:src.name,fromCabinet:src.cabinet,fromDrawer:src.drawer,toCabinet:c.name,toDrawer:d.name})}catch(_){}});box.append(items);grid.append(box)});cab.append(grid);cabins.append(cab)});root.append(cabins);const hint=document.createElement('div');hint.className='hint';hint.textContent='Nhấp vào cuốn để xem chứng từ · Kéo cuốn sang ngăn khác để chuyển vị trí.';root.append(hint);height()}
-window.addEventListener('message',e=>{const m=e.data||{};if(m.type==='streamlit:render'&&m.args){render(m.args.data||{})}});ready();
-</script></body></html>
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: Arial, sans-serif;
+    color: #172033;
+    background: transparent;
+  }
+  .toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 10px;
+    font-size: 12px;
+    color: #334155;
+    flex-wrap: wrap;
+  }
+  .badge {
+    display: inline-block;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: #dbeafe;
+    color: #1e40af;
+    font-weight: 700;
+  }
+  .btn-clear {
+    border: 1px solid #cbd5e1;
+    background: #fff;
+    color: #334155;
+    border-radius: 6px;
+    padding: 3px 9px;
+    font-size: 11px;
+    cursor: pointer;
+  }
+  .btn-clear:hover { background: #f1f5f9; }
+  .cabins {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+  }
+  .cab {
+    border: 1.5px solid #cbd5e1;
+    border-radius: 13px;
+    padding: 12px;
+    background: linear-gradient(145deg, #f8fafc, #eef3f8);
+    min-width: 0;
+    transition: box-shadow .22s, border-color .22s;
+  }
+  .cab:hover {
+    border-color: #8da7c4;
+    box-shadow: 0 5px 18px #64748b20;
+  }
+  .cabtitle {
+    text-align: center;
+    font-weight: 700;
+    padding: 4px 4px 10px;
+    border-bottom: 1px solid #d5dde7;
+    margin-bottom: 10px;
+  }
+  .drawers {
+    display: grid;
+    gap: 8px;
+  }
+  .drawer {
+    border: 1px solid #aab8c8;
+    border-radius: 9px;
+    padding: 8px;
+    background: linear-gradient(135deg, #eaf0f6, #f8fafc);
+    min-width: 0;
+    transition: background .22s, border-color .22s, box-shadow .22s;
+  }
+  .drawer.over {
+    background: linear-gradient(135deg, #dceafe, #edf5ff);
+    border: 1px dashed #4f83c2;
+    box-shadow: inset 0 0 0 2px #7da7d522;
+  }
+  .drawerhead {
+    font-size: 13px;
+    font-weight: 700;
+    margin-bottom: 6px;
+  }
+  .binders {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    min-height: 25px;
+  }
+  .binder {
+    font-size: 11px;
+    line-height: 1.25;
+    padding: 5px 7px;
+    border: 1px solid #d5dde7;
+    border-radius: 7px;
+    background: linear-gradient(135deg, #fff, #f4f7fb);
+    cursor: grab;
+    white-space: nowrap;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    user-select: none;
+    transition: transform .18s, background .22s, border-color .22s, box-shadow .22s;
+  }
+  .binder:hover {
+    transform: translateY(-2px);
+    background: linear-gradient(135deg, #e4f2ff, #f2f8ff);
+    border-color: #78a9d8;
+    box-shadow: 0 3px 9px #4777a322;
+  }
+  .binder.hit {
+    background: linear-gradient(120deg, #fff4d6, #ffefd0, #fff8e8);
+    border-color: #d6a94b;
+    box-shadow: 0 0 0 1px #d6a94b35;
+  }
+  .binder.selected {
+    outline: 2px solid #2563eb;
+    outline-offset: 1px;
+    background: linear-gradient(135deg, #dbeafe, #eff6ff);
+    border-color: #3b82f6;
+    font-weight: 600;
+  }
+  .binder.dragging { opacity: .35; }
+  .empty {
+    font-size: 11px;
+    color: #8492a3;
+    font-style: italic;
+  }
+  .hint {
+    font-size: 11px;
+    color: #64748b;
+    margin-top: 9px;
+  }
+  @media (max-width: 700px) {
+    .cabins { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script>
+  let eventSeq = 0;
+  const send = (value) => parent.postMessage({
+    isStreamlitMessage: true,
+    type: 'streamlit:setComponentValue',
+    value: { ...value, eventId: Date.now() + '-' + (++eventSeq) }
+  }, '*');
+  const ready = () => parent.postMessage({
+    isStreamlitMessage: true,
+    type: 'streamlit:componentReady',
+    apiVersion: 1
+  }, '*');
+  const setFrameHeight = () => parent.postMessage({
+    isStreamlitMessage: true,
+    type: 'streamlit:setFrameHeight',
+    height: document.body.scrollHeight + 10
+  }, '*');
+
+  let currentData = null;
+  let selectedList = [];
+
+  const itemKey = (cab, drw, name) => `${cab}|||${drw}|||${name}`;
+
+  function isSelected(cab, drw, name) {
+    const k = itemKey(cab, drw, name);
+    return selectedList.some(x => itemKey(x.cabinet, x.drawer, x.binder) === k);
+  }
+
+  function syncSelectionFromArgs(data) {
+    if (selectedList.length === 0 && data && data.selected && data.selected.binder) {
+      selectedList = [{
+        binder: data.selected.binder,
+        cabinet: data.selected.cabinet,
+        drawer: data.selected.drawer
+      }];
+    }
+    const validKeys = new Set();
+    (data.cabinets || []).forEach(c => {
+      (c.drawers || []).forEach(d => {
+        (d.binders || []).forEach(b => {
+          validKeys.add(itemKey(c.name, d.name, b.name));
+        });
+      });
+    });
+    selectedList = selectedList.filter(x => validKeys.has(itemKey(x.cabinet, x.drawer, x.binder)));
+  }
+
+  function render(data) {
+    currentData = data || {};
+    syncSelectionFromArgs(currentData);
+
+    const root = document.getElementById('root');
+    root.innerHTML = '';
+
+    // Toolbar trạng thái chọn nhiều
+    if (selectedList.length > 0) {
+      const bar = document.createElement('div');
+      bar.className = 'toolbar';
+      const info = document.createElement('div');
+      info.innerHTML = `Đang chọn <span class="badge">${selectedList.length}</span> cuốn — kéo 1 cuốn đang chọn để di chuyển cả nhóm`;
+      const btnClear = document.createElement('button');
+      btnClear.className = 'btn-clear';
+      btnClear.textContent = 'Bỏ chọn tất cả';
+      btnClear.addEventListener('click', () => {
+        selectedList = [];
+        render(currentData);
+        send({ action: 'clear_select' });
+      });
+      bar.append(info, btnClear);
+      root.append(bar);
+    }
+
+    const cabins = document.createElement('div');
+    cabins.className = 'cabins';
+
+    (currentData.cabinets || []).forEach(c => {
+      const cab = document.createElement('section');
+      cab.className = 'cab';
+
+      const title = document.createElement('div');
+      title.className = 'cabtitle';
+      title.textContent = '🗄️ ' + c.name;
+      cab.append(title);
+
+      const grid = document.createElement('div');
+      grid.className = 'drawers';
+      grid.style.gridTemplateColumns = `repeat(${c.cols}, minmax(0, 1fr))`;
+
+      (c.drawers || []).forEach(d => {
+        const box = document.createElement('div');
+        box.className = 'drawer';
+        box.style.gridColumn = d.colStart + (d.colEnd > d.colStart ? ` / ${d.colEnd + 1}` : '');
+        box.style.gridRow = d.row + (d.rowEnd > d.row ? ` / ${d.rowEnd + 1}` : '');
+        box.dataset.cab = c.name;
+        box.dataset.drawer = d.name;
+
+        const head = document.createElement('div');
+        head.className = 'drawerhead';
+        head.textContent = '🚪 ' + d.label;
+        box.append(head);
+
+        const items = document.createElement('div');
+        items.className = 'binders';
+
+        if (!d.binders || !d.binders.length) {
+          const empty = document.createElement('span');
+          empty.className = 'empty';
+          empty.textContent = '(Trống)';
+          items.append(empty);
+        }
+
+        (d.binders || []).forEach(b => {
+          const el = document.createElement('div');
+          const picked = isSelected(c.name, d.name, b.name);
+          el.className = 'binder' + (b.hit ? ' hit' : '') + (picked ? ' selected' : '');
+          el.textContent = (picked ? '✅ ' : '📘 ') + b.name;
+          el.title = b.name + ' (Nhấp để xem · Ctrl+Nhấp để chọn nhiều)';
+          el.draggable = true;
+
+          el.addEventListener('click', (e) => {
+            const multi = e.ctrlKey || e.metaKey || e.shiftKey;
+            const k = itemKey(c.name, d.name, b.name);
+            if (multi) {
+              const idx = selectedList.findIndex(x => itemKey(x.cabinet, x.drawer, x.binder) === k);
+              if (idx >= 0) {
+                selectedList.splice(idx, 1);
+              } else {
+                selectedList.push({ binder: b.name, cabinet: c.name, drawer: d.name });
+              }
+              render(currentData);
+            } else {
+              selectedList = [{ binder: b.name, cabinet: c.name, drawer: d.name }];
+              render(currentData);
+              send({ action: 'select', binder: b.name, cabinet: c.name, drawer: d.name });
+            }
+          });
+
+          el.addEventListener('dragstart', (e) => {
+            const dragItems = isSelected(c.name, d.name, b.name)
+              ? selectedList.slice()
+              : [{ binder: b.name, cabinet: c.name, drawer: d.name }];
+            e.dataTransfer.setData('text/plain', JSON.stringify({ items: dragItems }));
+            e.dataTransfer.effectAllowed = 'move';
+            el.classList.add('dragging');
+          });
+
+          el.addEventListener('dragend', () => el.classList.remove('dragging'));
+          items.append(el);
+        });
+
+        box.addEventListener('dragover', (e) => {
+          e.preventDefault();
+          box.classList.add('over');
+        });
+        box.addEventListener('dragleave', (e) => {
+          if (!box.contains(e.relatedTarget)) box.classList.remove('over');
+        });
+        box.addEventListener('drop', (e) => {
+          e.preventDefault();
+          box.classList.remove('over');
+          try {
+            const payload = JSON.parse(e.dataTransfer.getData('text/plain'));
+            const dragItems = Array.isArray(payload.items) ? payload.items : [];
+            const moving = dragItems.filter(it => it.cabinet !== c.name || it.drawer !== d.name);
+            if (moving.length === 1) {
+              const src = moving[0];
+              selectedList = [];
+              send({
+                action: 'move',
+                binder: src.binder,
+                fromCabinet: src.cabinet,
+                fromDrawer: src.drawer,
+                toCabinet: c.name,
+                toDrawer: d.name
+              });
+            } else if (moving.length > 1) {
+              selectedList = [];
+              send({
+                action: 'move_batch',
+                items: moving.map(it => ({
+                  binder: it.binder,
+                  fromCabinet: it.cabinet,
+                  fromDrawer: it.drawer
+                })),
+                toCabinet: c.name,
+                toDrawer: d.name
+              });
+            }
+          } catch (_) {}
+        });
+
+        box.append(items);
+        grid.append(box);
+      });
+
+      cab.append(grid);
+      cabins.append(cab);
+    });
+
+    root.append(cabins);
+
+    const hint = document.createElement('div');
+    hint.className = 'hint';
+    hint.textContent = 'Nhấp vào cuốn để xem chứng từ · Giữ Ctrl (hoặc Cmd trên Mac) + Nhấp để chọn nhiều cuốn · Kéo 1 cuốn đang chọn sang ngăn khác để chuyển cả nhóm.';
+    root.append(hint);
+
+    setFrameHeight();
+  }
+
+  window.addEventListener('message', (e) => {
+    const m = e.data || {};
+    if (m.type === 'streamlit:render' && m.args) {
+      render(m.args.data || {});
+    }
+  });
+  ready();
+</script>
+</body>
+</html>
