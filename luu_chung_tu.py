@@ -866,29 +866,41 @@ def _build_cabinet_payload(cab_name, agg_map, ldf, base_cols_ui):
 
 
 def _apply_moves(moves: list[dict], new_cab: str, new_drawer: str):
+    """Chuyển một hoặc nhiều cuốn; mỗi cuốn được xác định bằng tên + vị trí nguồn."""
     df_now = st.session_state.get("voucher_df", pd.DataFrame()).copy()
-    if df_now.empty:
+    if df_now.empty or not moves:
         return
+
     b_col = df_now["Tên Cuốn chứng từ"].fillna("").astype(str).str.strip()
     tu_col = df_now["Tủ"].fillna("").astype(str).str.strip().replace("", "Chưa phân tủ")
     ngan_col = df_now["Ngăn"].fillna("").astype(str).str.strip().replace("", "Chưa phân ngăn")
-    target_tu = "Chưa phân tủ" if new_cab == UNASSIGNED_CAB_TITLE else new_cab
-    target_ngan = "Chưa phân ngăn" if new_cab == UNASSIGNED_CAB_TITLE else new_drawer
-    changed = False
-    for m in moves:
-        b_name = str(m.get("binder", ""))
-        old_cab = str(m.get("fromCabinet", ""))
-        old_drawer = str(m.get("fromDrawer", ""))
-        if not b_name or (old_cab, old_drawer) == (new_cab, new_drawer):
+    target_tu = "Chưa phân tủ" if new_cab == UNASSIGNED_CAB_TITLE else str(new_cab).strip()
+    target_ngan = "Chưa phân ngăn" if new_cab == UNASSIGNED_CAB_TITLE else str(new_drawer).strip()
+    if not target_tu or not target_ngan:
+        return
+
+    changed_mask = pd.Series(False, index=df_now.index)
+    seen = set()
+    for item in moves:
+        if not isinstance(item, dict):
             continue
+        b_name = str(item.get("binder", "")).strip()
+        old_cab = str(item.get("fromCabinet", "")).strip()
+        old_drawer = str(item.get("fromDrawer", "")).strip()
+        source_key = (b_name, old_cab, old_drawer)
+        if not b_name or source_key in seen or (old_cab, old_drawer) == (new_cab, new_drawer):
+            continue
+        seen.add(source_key)
+
         if old_cab == UNASSIGNED_CAB_TITLE:
-            mask = b_col.eq(b_name) & ((tu_col == "Chưa phân tủ") | (ngan_col == "Chưa phân ngăn"))
+            source_mask = b_col.eq(b_name) & ((tu_col == "Chưa phân tủ") | (ngan_col == "Chưa phân ngăn"))
         else:
-            mask = b_col.eq(b_name) & tu_col.eq(old_cab) & ngan_col.eq(old_drawer)
-        if mask.any():
-            df_now.loc[mask, ["Tủ", "Ngăn"]] = [target_tu, target_ngan]
-            changed = True
-    if changed:
+            source_mask = b_col.eq(b_name) & tu_col.eq(old_cab) & ngan_col.eq(old_drawer)
+        changed_mask |= source_mask
+
+    if changed_mask.any():
+        df_now.loc[changed_mask, "Tủ"] = target_tu
+        df_now.loc[changed_mask, "Ngăn"] = target_ngan
         _apply_df_update(df_now)
         st.session_state.selected_map_binder = None
         st.session_state.selected_map_cabinet = None
