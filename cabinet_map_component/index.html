@@ -3,6 +3,9 @@
 <head>
 <meta charset="utf-8">
 <style>
+:root{
+  --scale: 1;
+}
 *{box-sizing:border-box}
 body{
   margin:0;
@@ -27,27 +30,27 @@ body{
   font-size:11px;
 }
 
-/* Khu vực chứa nhiều tủ */
+/* Luôn xếp từng cặp 2 tủ song song (trái - phải) */
 .cabins{
-  display:flex;
-  flex-wrap:wrap;
-  gap:18px;
-  align-items:flex-start;
-  align-content:flex-start;
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:calc(16px * var(--scale));
+  align-items:start;
   padding:4px 2px 8px;
+}
+.cabins.single{
+  grid-template-columns:minmax(0,1fr);
 }
 
 /* Khung tủ */
 .cab{
   border:1.5px solid #94a3b8;
   border-radius:14px;
-  padding:0 16px 18px;
+  padding:0 calc(14px * var(--scale)) calc(16px * var(--scale));
   background:linear-gradient(180deg,#f1f5f9 0%,#f8fafc 52px,#eef3f8 100%);
   box-shadow:0 4px 14px rgba(15,23,42,0.06);
   min-width:0;
-  width:fit-content;
-  max-width:100%;
-  flex:0 0 auto;
+  width:100%;
   overflow:hidden;
   transition:border-color 0.18s ease,box-shadow 0.18s ease,background 0.22s ease;
 }
@@ -62,14 +65,14 @@ body{
   display:flex;
   align-items:center;
   justify-content:center;
-  gap:7px;
-  width:calc(100% + 32px);
-  margin:0 -16px 18px;
-  padding:11px 16px;
+  gap:6px;
+  width:calc(100% + (28px * var(--scale)));
+  margin:0 calc(-14px * var(--scale)) calc(16px * var(--scale));
+  padding:calc(10px * var(--scale)) calc(14px * var(--scale));
   background:linear-gradient(90deg,#e2e8f0 0%,#cbd5e1 100%);
   border-bottom:1px solid #cbd5e1;
   color:#0f172a;
-  font-size:14px;
+  font-size:calc(14px * var(--scale));
   font-weight:800;
   letter-spacing:0.3px;
   text-align:center;
@@ -84,8 +87,8 @@ body{
 /* Lưới ngăn trong tủ */
 .drawers{
   display:grid;
-  gap:12px;
-  margin-top:6px;
+  gap:calc(10px * var(--scale));
+  margin-top:calc(4px * var(--scale));
   grid-auto-rows:auto;
   align-items:start;
 }
@@ -94,7 +97,7 @@ body{
 .drawer{
   border:1px solid #b6c3d1;
   border-radius:10px;
-  padding:8px 9px;
+  padding:calc(7px * var(--scale)) calc(8px * var(--scale));
   background:linear-gradient(180deg,#ffffff 0%,#f8fafc 100%);
   min-width:0;
   width:100%;
@@ -119,11 +122,11 @@ body{
 }
 
 .drawerhead{
-  font-size:12.5px;
+  font-size:calc(12.5px * var(--scale));
   font-weight:700;
   color:#1e293b;
-  margin-bottom:7px;
-  padding-bottom:4px;
+  margin-bottom:calc(6px * var(--scale));
+  padding-bottom:calc(3px * var(--scale));
   border-bottom:1px dashed #cbd5e1;
   overflow-wrap:anywhere;
 }
@@ -133,7 +136,7 @@ body{
   display:flex;
   flex-direction:column;
   align-items:flex-start;
-  gap:5px;
+  gap:calc(4px * var(--scale));
   padding-top:2px;
   min-height:0;
   flex:1 1 auto;
@@ -142,9 +145,9 @@ body{
 /* Khung cuốn */
 .binder{
   display:block;
-  font-size:11px;
+  font-size:calc(11px * var(--scale));
   line-height:1.25;
-  padding:4px 8px;
+  padding:calc(3.5px * var(--scale)) calc(7px * var(--scale));
   border:1px solid #d5dde7;
   border-radius:6px;
   background:linear-gradient(180deg,#ffffff 0%,#f8fafc 100%);
@@ -178,10 +181,10 @@ body{
 .binder.dragging{opacity:.35}
 
 .empty{
-  font-size:11px;
+  font-size:calc(11px * var(--scale));
   color:#94a3b8;
   font-style:italic;
-  padding:3px 4px;
+  padding:2px 4px;
 }
 .hint{
   font-size:11px;
@@ -199,9 +202,29 @@ const keyOf=(c,d,b)=>`${normStr(c)}||${normStr(d)}||${normStr(b)}`;
 const send=(v)=>parent.postMessage({isStreamlitMessage:true,type:'streamlit:setComponentValue',value:{...v,eventId:Date.now()+'-'+(++seq)}},'*');
 const ready=()=>parent.postMessage({isStreamlitMessage:true,type:'streamlit:componentReady',apiVersion:1},'*');
 const fit=()=>parent.postMessage({isStreamlitMessage:true,type:'streamlit:setFrameHeight',height:document.body.scrollHeight+14},'*');
-function prunePicked(){const valid=new Set();(dataCur.cabinets||[]).forEach(c=>(c.drawers||[]).forEach(d=>(d.binders||[]).forEach(b=>valid.add(keyOf(c.name,d.name,b.name)))));picked=picked.filter(x=>valid.has(keyOf(x.cabinet,x.drawer,x.binder)));}
-
 const escapeHtml=(s)=>String(s??'').replace(/[&<>"']/g,(ch)=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+
+function prunePicked(){
+  const valid=new Set();
+  (dataCur.cabinets||[]).forEach(c=>(c.drawers||[]).forEach(d=>(d.binders||[]).forEach(b=>valid.add(keyOf(c.name,d.name,b.name)))));
+  picked=picked.filter(x=>valid.has(keyOf(x.cabinet,x.drawer,x.binder)));
+}
+
+/* Tự động giảm tỉ lệ font/spacing nếu có tủ bị tràn ngang trong cặp 2 tủ */
+function autoScaleToFit(){
+  const steps=[1,0.92,0.85,0.78,0.72];
+  const rootEl=document.documentElement;
+  for(const s of steps){
+    rootEl.style.setProperty('--scale',String(s));
+    const drawersGrids=document.querySelectorAll('.drawers');
+    let overflowed=false;
+    drawersGrids.forEach(g=>{
+      if(g.scrollWidth>g.clientWidth+2)overflowed=true;
+    });
+    if(!overflowed)break;
+  }
+  fit();
+}
 
 function render(d){
   dataCur=d||{};prunePicked();
@@ -213,8 +236,12 @@ function render(d){
     clr.onclick=()=>{picked=[];render(dataCur);send({action:'clear_select'})};
     bar.append(clr);root.append(bar);
   }
-  const gridCabs=document.createElement('div');gridCabs.className='cabins';
-  (dataCur.cabinets||[]).forEach(c=>{
+
+  const cabs=dataCur.cabinets||[];
+  const gridCabs=document.createElement('div');
+  gridCabs.className='cabins'+(cabs.length===1?' single':'');
+
+  cabs.forEach(c=>{
     const cab=document.createElement('section');cab.className='cab';
     const cols=Math.max(1,Number(c.cols)||1);
     const t=document.createElement('div');t.className='cabtitle';
@@ -222,12 +249,7 @@ function render(d){
     cab.append(t);
 
     const g=document.createElement('div');g.className='drawers';
-    const minW=Math.max(110,Math.min(260,Math.max(...(c.drawers||[]).map(dr=>{
-      const sp=Math.max(1,(dr.colEnd||dr.colStart||1)-(dr.colStart||1)+1);
-      const mx=Math.max(String(dr.label||'').length,...(dr.binders||[]).map(x=>Math.min(String(x.name||'').length,34)));
-      return Math.ceil(mx/sp)*6.2+28;
-    }),16)));
-    g.style.gridTemplateColumns=`repeat(${cols},minmax(${minW}px,1fr))`;
+    g.style.gridTemplateColumns=`repeat(${cols},minmax(0,1fr))`;
 
     (c.drawers||[]).forEach(dr=>{
       const box=document.createElement('div');box.className='drawer';
@@ -246,7 +268,7 @@ function render(d){
         el.onclick=(ev)=>{
           if(ev.ctrlKey||ev.metaKey||ev.shiftKey){
             picked=sel?picked.filter(x=>keyOf(x.cabinet,x.drawer,x.binder)!==k):[...picked,{binder:b.name,cabinet:c.name,drawer:dr.name}];
-            render(dataCur);fit();
+            render(dataCur);
           }else{
             picked=[{binder:b.name,cabinet:c.name,drawer:dr.name}];
             render(dataCur);send({action:'select',binder:b.name,cabinet:c.name,drawer:dr.name});
@@ -295,9 +317,13 @@ function render(d){
   root.append(gridCabs);
   const hint=document.createElement('div');hint.className='hint';
   hint.textContent='Nhấp xem cuốn · Ctrl/Cmd+Nhấp chọn nhiều cuốn · Kéo thả để chuyển vị trí (1 cột/ngăn).';
-  root.append(hint);fit();
+  root.append(hint);
+  requestAnimationFrame(autoScaleToFit);
 }
-window.addEventListener('message',e=>{const m=e.data||{};if(m.type==='streamlit:render'&&m.args){render(m.args.data||{})}});ready();
+
+window.addEventListener('resize',()=>requestAnimationFrame(autoScaleToFit));
+window.addEventListener('message',e=>{const m=e.data||{};if(m.type==='streamlit:render'&&m.args){render(m.args.data||{})}});
+ready();
 </script>
 </body>
 </html>
