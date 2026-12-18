@@ -34,7 +34,7 @@ body{
 .cabins{
   display:grid;
   grid-template-columns:repeat(2,minmax(0,1fr));
-  gap:calc(16px * var(--scale));
+  gap:calc(12px * var(--scale));
   align-items:start;
   padding:4px 2px 8px;
 }
@@ -46,7 +46,7 @@ body{
 .cab{
   border:1.5px solid #94a3b8;
   border-radius:14px;
-  padding:0 calc(14px * var(--scale)) calc(16px * var(--scale));
+  padding:0 calc(11px * var(--scale)) calc(14px * var(--scale));
   background:linear-gradient(180deg,#f1f5f9 0%,#f8fafc 52px,#eef3f8 100%);
   box-shadow:0 4px 14px rgba(15,23,42,0.06);
   min-width:0;
@@ -66,8 +66,8 @@ body{
   align-items:center;
   justify-content:center;
   gap:6px;
-  width:calc(100% + (28px * var(--scale)));
-  margin:0 calc(-14px * var(--scale)) calc(16px * var(--scale));
+  width:calc(100% + (22px * var(--scale)));
+  margin:0 calc(-11px * var(--scale)) calc(16px * var(--scale));
   padding:calc(10px * var(--scale)) calc(14px * var(--scale));
   background:linear-gradient(90deg,#e2e8f0 0%,#cbd5e1 100%);
   border-bottom:1px solid #cbd5e1;
@@ -84,24 +84,24 @@ body{
   color:#020617;
 }
 
-/* Lưới ngăn trong tủ */
+/* Lưới ngăn trong tủ: đồng bộ chiều rộng theo cột và chiều cao theo dòng */
 .drawers{
   display:grid;
-  gap:calc(10px * var(--scale));
+  gap:calc(9px * var(--scale));
   margin-top:calc(4px * var(--scale));
-  grid-auto-rows:auto;
-  align-items:start;
+  grid-auto-rows:minmax(0,1fr);
+  align-items:stretch;
 }
 
 /* Khung ngăn */
 .drawer{
   border:1px solid #b6c3d1;
   border-radius:10px;
-  padding:calc(7px * var(--scale)) calc(8px * var(--scale));
+  padding:calc(6.5px * var(--scale)) calc(7px * var(--scale));
   background:linear-gradient(180deg,#ffffff 0%,#f8fafc 100%);
   min-width:0;
   width:100%;
-  height:auto;
+  height:100%;
   max-width:100%;
   display:flex;
   flex-direction:column;
@@ -122,7 +122,7 @@ body{
 }
 
 .drawerhead{
-  font-size:calc(12.5px * var(--scale));
+  font-size:calc(12.2px * var(--scale));
   font-weight:700;
   color:#1e293b;
   margin-bottom:calc(6px * var(--scale));
@@ -131,7 +131,7 @@ body{
   overflow-wrap:anywhere;
 }
 
-/* Danh sách cuốn trong ngăn */
+/* Danh sách cuốn trong ngăn (1 cột/ngăn) */
 .binders{
   display:flex;
   flex-direction:column;
@@ -147,7 +147,7 @@ body{
   display:block;
   font-size:calc(11px * var(--scale));
   line-height:1.25;
-  padding:calc(3.5px * var(--scale)) calc(7px * var(--scale));
+  padding:calc(3.5px * var(--scale)) calc(6.5px * var(--scale));
   border:1px solid #d5dde7;
   border-radius:6px;
   background:linear-gradient(180deg,#ffffff 0%,#f8fafc 100%);
