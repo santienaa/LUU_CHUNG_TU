@@ -1177,6 +1177,9 @@ def delete_drawer(tu_name: str, ngan_name: str) -> tuple[bool, str]:
 # ==========================================
 # 3. LỌC & MÔ PHỎNG TRỰC QUAN ĐÚNG TỌA ĐỘ & MERGE CỘT
 # ==========================================
+UNASSIGNED_CAB_TITLE = "CHƯA PHÂN TỦ, NGĂN"
+
+
 def filter_by_columns_duckdb(
     so_ct_q: str,
     loai_ct_q: str,
@@ -1255,8 +1258,10 @@ def render_visual_map(
     matched_pairs: set[tuple[str, str]] | None = None,
     num_cols_grid: int | None = None,
     highlight_binders: set[str] | None = None,
+    show_unassigned_cabinet: bool = False,
+    show_assigned_cabinets: bool = True,
 ):
-    """Sơ đồ giữ nguyên tọa độ Cột/Dòng/merge từ layout_df; hỗ trợ gộp ngang (colEnd) & gộp dọc (rowEnd)."""
+    """Sơ đồ giữ nguyên tọa độ Cột/Dòng/merge từ layout_df; hỗ trợ hiển thị tủ ảo CHƯA PHÂN TỦ, NGĂN."""
     agg_map = query_sql(
         """
         SELECT
@@ -1270,121 +1275,147 @@ def render_visual_map(
         ORDER BY 1, 2, 3
         """
     )
-    ldf = st.session_state.get("layout_df", pd.DataFrame(columns=LAYOUT_COLS))
-    cabs_db = set(agg_map["tu"].unique().tolist()) if not agg_map.empty else set()
-    cabs_cfg = set(get_temp_cabinets())
-    cabs_ldf = set(ldf["Tủ"].dropna().astype(str).tolist()) if not ldf.empty else set()
-    cabs = sorted(cabs_db | cabs_cfg | cabs_ldf)
-    if only_active_cab and active_cab:
-        cabs = [c for c in cabs if c == active_cab]
-    if not cabs:
-        st.info("Chưa có dữ liệu vị trí Tủ – Ngăn để mô phỏng.")
-        return
-
-    base_cols_ui = max(1, int(num_cols_grid or st.session_state.get("cabinet_grid_cols", 2)))
     cabinets_payload = []
-    for cab_name in cabs:
-        cab_sub = agg_map[agg_map["tu"] == cab_name] if not agg_map.empty else pd.DataFrame()
-        if cab_name == "Chưa phân tủ":
-            total_so_ct = int(cab_sub["so_ct_n"].sum()) if not cab_sub.empty else 0
-            if total_so_ct <= 0:
+
+    if show_assigned_cabinets:
+        ldf = st.session_state.get("layout_df", pd.DataFrame(columns=LAYOUT_COLS))
+        cabs_db = set(agg_map["tu"].unique().tolist()) if not agg_map.empty else set()
+        cabs_cfg = set(get_temp_cabinets())
+        cabs_ldf = set(ldf["Tủ"].dropna().astype(str).tolist()) if not ldf.empty else set()
+        cabs = sorted(cabs_db | cabs_cfg | cabs_ldf)
+        if only_active_cab and active_cab:
+            cabs = [c for c in cabs if c == active_cab]
+
+        base_cols_ui = max(1, int(num_cols_grid or st.session_state.get("cabinet_grid_cols", 2)))
+        for cab_name in cabs:
+            if cab_name == "Chưa phân tủ":
                 continue
 
-        cab_ldf = ldf[ldf["Tủ"].astype(str).map(_norm_key) == _norm_key(cab_name)] if not ldf.empty else pd.DataFrame()
-        is_cab_hit = active_cab is not None and cab_name == active_cab
-        span_lookup: dict[str, tuple[int, int, int]] = {}
-        cab_grid_cols = base_cols_ui
-        if not cab_ldf.empty:
-            cab_grid_cols = max(cab_grid_cols, int(pd.to_numeric(cab_ldf["Số cột lưới"], errors="coerce").max() or base_cols_ui))
-            for _, lr in cab_ldf.iterrows():
-                d_lbl = str(lr.get("Ngăn", "") or "").strip()
-                if d_lbl and d_lbl != "Chưa phân ngăn":
-                    c1_p, c2_p, d_p, _ = parse_drawer_box(d_lbl)
-                    c1_n = max(1, int(pd.to_numeric(lr.get("Cột", 1), errors="coerce") or 1))
-                    d_n = max(1, int(pd.to_numeric(lr.get("Dòng", 1), errors="coerce") or 1))
-                    c2_n = max(c1_n, int(c2_p or c1_n))
-                    if c1_p is not None and d_p is not None:
-                        c1_n, d_n = c1_p, d_p
-                    span_lookup[d_lbl] = (c1_n, c2_n, d_n)
+            cab_sub = agg_map[agg_map["tu"] == cab_name] if not agg_map.empty else pd.DataFrame()
+            cab_ldf = ldf[ldf["Tủ"].astype(str).map(_norm_key) == _norm_key(cab_name)] if not ldf.empty else pd.DataFrame()
+            is_cab_hit = active_cab is not None and cab_name == active_cab
+            span_lookup: dict[str, tuple[int, int, int]] = {}
+            cab_grid_cols = base_cols_ui
+            if not cab_ldf.empty:
+                cab_grid_cols = max(cab_grid_cols, int(pd.to_numeric(cab_ldf["Số cột lưới"], errors="coerce").max() or base_cols_ui))
+                for _, lr in cab_ldf.iterrows():
+                    d_lbl = str(lr.get("Ngăn", "") or "").strip()
+                    if d_lbl and d_lbl != "Chưa phân ngăn":
+                        c1_p, c2_p, d_p, _ = parse_drawer_box(d_lbl)
+                        c1_n = max(1, int(pd.to_numeric(lr.get("Cột", 1), errors="coerce") or 1))
+                        d_n = max(1, int(pd.to_numeric(lr.get("Dòng", 1), errors="coerce") or 1))
+                        c2_n = max(c1_n, int(c2_p or c1_n))
+                        if c1_p is not None and d_p is not None:
+                            c1_n, d_n = c1_p, d_p
+                        span_lookup[d_lbl] = (c1_n, c2_n, d_n)
 
-        cfg_drws = get_temp_drawers(cab_name)
-        ldf_drws = list(span_lookup.keys())
-        db_drws = sorted(cab_sub["ngan"].unique().tolist()) if not cab_sub.empty else []
-        ordered_drws: list[str] = []
-        for d in ldf_drws + cfg_drws + db_drws:
-            if d and d != "Chưa phân ngăn" and d not in ordered_drws:
-                ordered_drws.append(d)
-        if only_active_drw and (active_drw is not None or matched_pairs):
-            ordered_drws = [
-                d for d in ordered_drws
-                if (is_cab_hit and active_drw is not None and d == active_drw)
-                or (matched_pairs is not None and (cab_name, d) in matched_pairs)
-            ]
-        if only_active_drw and not ordered_drws:
-            continue
-        if cab_name == "Chưa phân tủ" and not ordered_drws:
-            continue
+            cfg_drws = get_temp_drawers(cab_name)
+            ldf_drws = list(span_lookup.keys())
+            db_drws = sorted(cab_sub["ngan"].unique().tolist()) if not cab_sub.empty else []
+            ordered_drws: list[str] = []
+            for d in ldf_drws + cfg_drws + db_drws:
+                if d and d != "Chưa phân ngăn" and d not in ordered_drws:
+                    ordered_drws.append(d)
+            if only_active_drw and (active_drw is not None or matched_pairs):
+                ordered_drws = [
+                    d for d in ordered_drws
+                    if (is_cab_hit and active_drw is not None and d == active_drw)
+                    or (matched_pairs is not None and (cab_name, d) in matched_pairs)
+                ]
+            if only_active_drw and not ordered_drws:
+                continue
 
-        resolved_boxes = [span_lookup[d] if d in span_lookup else parse_drawer_box(d)[:3] for d in ordered_drws]
-        explicit_cols = [max(c1, c2) for c1, c2, _ in resolved_boxes if c1 is not None and c2 is not None]
-        explicit_rows = []
-        for d_name, (_, _, r_v) in zip(ordered_drws, resolved_boxes):
-            _, _, d1_b, d2_b = parse_drawer_box(d_name)
-            if d2_b is not None:
-                explicit_rows.append(d2_b)
-            elif r_v is not None:
-                explicit_rows.append(r_v)
+            resolved_boxes = [span_lookup[d] if d in span_lookup else parse_drawer_box(d)[:3] for d in ordered_drws]
+            explicit_cols = [max(c1, c2) for c1, c2, _ in resolved_boxes if c1 is not None and c2 is not None]
+            explicit_rows = []
+            for d_name, (_, _, r_v) in zip(ordered_drws, resolved_boxes):
+                _, _, d1_b, d2_b = parse_drawer_box(d_name)
+                if d2_b is not None:
+                    explicit_rows.append(d2_b)
+                elif r_v is not None:
+                    explicit_rows.append(r_v)
 
-        unplaced_count = sum(1 for c1, _, r in resolved_boxes if c1 is None or r is None)
-        max_c = max([cab_grid_cols] + explicit_cols)
-        fallback_rows = max(1, math.ceil(unplaced_count / max_c)) if unplaced_count > 0 else 1
-        max_r = max([fallback_rows] + explicit_rows)
+            unplaced_count = sum(1 for c1, _, r in resolved_boxes if c1 is None or r is None)
+            max_c = max([cab_grid_cols] + explicit_cols)
+            fallback_rows = max(1, math.ceil(unplaced_count / max_c)) if unplaced_count > 0 else 1
+            max_r = max([fallback_rows] + explicit_rows)
 
-        occupied: set[tuple[int, int]] = set()
-        for d_name, (c1_v, c2_v, r_v) in zip(ordered_drws, resolved_boxes):
-            _, _, d1_b, d2_b = parse_drawer_box(d_name)
-            r_start = d1_b if d1_b is not None else r_v
-            r_end = d2_b if d2_b is not None else r_start
-            if c1_v is not None and c2_v is not None and r_start is not None and r_end is not None:
-                for cc in range(c1_v, min(max_c, c2_v) + 1):
-                    for rr in range(r_start, min(max_r, r_end) + 1):
-                        occupied.add((cc, rr))
+            occupied: set[tuple[int, int]] = set()
+            for d_name, (c1_v, c2_v, r_v) in zip(ordered_drws, resolved_boxes):
+                _, _, d1_b, d2_b = parse_drawer_box(d_name)
+                r_start = d1_b if d1_b is not None else r_v
+                r_end = d2_b if d2_b is not None else r_start
+                if c1_v is not None and c2_v is not None and r_start is not None and r_end is not None:
+                    for cc in range(c1_v, min(max_c, c2_v) + 1):
+                        for rr in range(r_start, min(max_r, r_end) + 1):
+                            occupied.add((cc, rr))
 
-        free_slots = [(c_i, r_i) for r_i in range(1, max_r + 1) for c_i in range(1, max_c + 1) if (c_i, r_i) not in occupied]
-        free_iter = iter(free_slots)
-        drawers_payload = []
-        for drw_name, (c1_exp, c2_exp, r_exp) in zip(ordered_drws, resolved_boxes):
-            _, _, d1_b, d2_b = parse_drawer_box(drw_name)
-            r1_eff = d1_b if d1_b is not None else r_exp
-            r2_eff = d2_b if d2_b is not None else r1_eff
-            if c1_exp is not None and c2_exp is not None and r1_eff is not None and r2_eff is not None:
-                c1_pos = min(max_c, c1_exp)
-                c2_pos = min(max_c, max(c1_pos, c2_exp))
-                r_pos = r1_eff
-                r2_pos = max(r_pos, r2_eff)
-            else:
-                c1_pos, r_pos = next(free_iter, (1, 1))
-                c2_pos = c1_pos
-                r2_pos = r_pos
-            display_drw_name, _ = split_drawer_name(drw_name)
-            if not display_drw_name:
-                display_drw_name = drw_name
-            drw_sub = cab_sub[cab_sub["ngan"] == drw_name] if not cab_sub.empty else pd.DataFrame()
-            binders = []
-            if not drw_sub.empty:
-                for _, b_row in drw_sub.iterrows():
-                    b_name = str(b_row["binder_show"])
-                    binders.append({"name": b_name, "hit": bool(highlight_binders and b_name in highlight_binders)})
-            drawers_payload.append({
-                "name": drw_name,
-                "label": display_drw_name,
-                "colStart": c1_pos,
-                "colEnd": c2_pos,
-                "row": r_pos,
-                "rowEnd": r2_pos,
-                "binders": binders,
+            free_slots = [(c_i, r_i) for r_i in range(1, max_r + 1) for c_i in range(1, max_c + 1) if (c_i, r_i) not in occupied]
+            free_iter = iter(free_slots)
+            drawers_payload = []
+            for drw_name, (c1_exp, c2_exp, r_exp) in zip(ordered_drws, resolved_boxes):
+                _, _, d1_b, d2_b = parse_drawer_box(drw_name)
+                r1_eff = d1_b if d1_b is not None else r_exp
+                r2_eff = d2_b if d2_b is not None else r1_eff
+                if c1_exp is not None and c2_exp is not None and r1_eff is not None and r2_eff is not None:
+                    c1_pos = min(max_c, c1_exp)
+                    c2_pos = min(max_c, max(c1_pos, c2_exp))
+                    r_pos = r1_eff
+                    r2_pos = max(r_pos, r2_eff)
+                else:
+                    c1_pos, r_pos = next(free_iter, (1, 1))
+                    c2_pos = c1_pos
+                    r2_pos = r_pos
+                display_drw_name, _ = split_drawer_name(drw_name)
+                if not display_drw_name:
+                    display_drw_name = drw_name
+                drw_sub = cab_sub[cab_sub["ngan"] == drw_name] if not cab_sub.empty else pd.DataFrame()
+                binders = []
+                if not drw_sub.empty:
+                    for _, b_row in drw_sub.iterrows():
+                        b_name = str(b_row["binder_show"])
+                        binders.append({"name": b_name, "hit": bool(highlight_binders and b_name in highlight_binders)})
+                drawers_payload.append({
+                    "name": drw_name,
+                    "label": display_drw_name,
+                    "colStart": c1_pos,
+                    "colEnd": c2_pos,
+                    "row": r_pos,
+                    "rowEnd": r2_pos,
+                    "binders": binders,
+                })
+            cabinets_payload.append({"name": cab_name, "cols": max_c, "drawers": drawers_payload})
+
+    if show_unassigned_cabinet and not agg_map.empty:
+        unassigned_sub = agg_map[
+            (agg_map["tu"] == "Chưa phân tủ") | (agg_map["ngan"] == "Chưa phân ngăn")
+        ]
+        if not unassigned_sub.empty:
+            unassigned_binders = []
+            for b_name in sorted(unassigned_sub["binder_show"].unique().tolist()):
+                unassigned_binders.append({
+                    "name": str(b_name),
+                    "hit": bool(highlight_binders and b_name in highlight_binders),
+                })
+            cabinets_payload.append({
+                "name": UNASSIGNED_CAB_TITLE,
+                "cols": 1,
+                "drawers": [
+                    {
+                        "name": "Chưa phân ngăn",
+                        "label": "Các cuốn chưa có tủ, ngăn",
+                        "colStart": 1,
+                        "colEnd": 1,
+                        "row": 1,
+                        "rowEnd": 1,
+                        "binders": unassigned_binders,
+                    }
+                ],
             })
-        cabinets_payload.append({"name": cab_name, "cols": max_c, "drawers": drawers_payload})
+
+    if not cabinets_payload:
+        st.info("Chưa có dữ liệu vị trí Tủ – Ngăn để mô phỏng.")
+        return
 
     component_dir = os.path.join(os.path.dirname(__file__), "cabinet_map_component")
     map_component = st.components.v1.declare_component("cabinet_map_interactive", path=component_dir)
@@ -1420,19 +1451,24 @@ def render_visual_map(
         new_drawer = str(event.get("toDrawer", ""))
         if binder_name and new_cab and new_drawer and (old_cab, old_drawer) != (new_cab, new_drawer):
             df_now = st.session_state.get("voucher_df", pd.DataFrame()).copy()
-            mask = (
-                df_now["Tên Cuốn chứng từ"].fillna("").astype(str).str.strip().eq(binder_name)
-                & df_now["Tủ"].fillna("").astype(str).str.strip().replace("", "Chưa phân tủ").eq(old_cab)
-                & df_now["Ngăn"].fillna("").astype(str).str.strip().replace("", "Chưa phân ngăn").eq(old_drawer)
-            )
+            b_series = df_now["Tên Cuốn chứng từ"].fillna("").astype(str).str.strip().eq(binder_name)
+            tu_series = df_now["Tủ"].fillna("").astype(str).str.strip().replace("", "Chưa phân tủ")
+            ngan_series = df_now["Ngăn"].fillna("").astype(str).str.strip().replace("", "Chưa phân ngăn")
+            if old_cab == UNASSIGNED_CAB_TITLE:
+                mask = b_series & ((tu_series == "Chưa phân tủ") | (ngan_series == "Chưa phân ngăn"))
+            else:
+                mask = b_series & tu_series.eq(old_cab) & ngan_series.eq(old_drawer)
+
             if mask.any():
-                df_now.loc[mask, "Tủ"] = new_cab
-                df_now.loc[mask, "Ngăn"] = new_drawer
+                target_tu = "Chưa phân tủ" if new_cab == UNASSIGNED_CAB_TITLE else new_cab
+                target_ngan = "Chưa phân ngăn" if new_cab == UNASSIGNED_CAB_TITLE else new_drawer
+                df_now.loc[mask, "Tủ"] = target_tu
+                df_now.loc[mask, "Ngăn"] = target_ngan
                 st.session_state.voucher_df = df_now
                 sync_vouchers_to_duckdb(df_now)
                 st.session_state.selected_map_binder = binder_name
                 st.session_state.selected_map_cabinet = new_cab
-                st.session_state.selected_map_drawer = new_drawer
+                st.session_state.selected_map_drawer = target_ngan
                 st.rerun()
 
 
@@ -1727,72 +1763,18 @@ with tab_search:
     elif st.session_state.search_executed and has_filter and hit_df.empty:
         st.warning("Không tìm thấy chứng từ nào khớp với điều kiện lọc hiện tại.")
 
-    if show_unassigned_binders:
-        st.subheader("📌 Danh sách cuốn chưa có Tủ / Ngăn")
-        if cur_df.empty:
-            st.info("Chưa có dữ liệu chứng từ.")
-        else:
-            unassigned_df = query_sql(
-                """
-                SELECT
-                    CASE
-                        WHEN TRIM(COALESCE("Tên Cuốn chứng từ", '')) = '' THEN '(Chưa đặt tên cuốn)'
-                        ELSE TRIM("Tên Cuốn chứng từ")
-                    END AS "Tên Cuốn chứng từ",
-                    COALESCE("Loại Chứng từ", '') AS "Loại Chứng từ",
-                    MIN(NULLIF(COALESCE("_iso_date", ''), '')) AS min_iso,
-                    MAX(NULLIF(COALESCE("_iso_date", ''), '')) AS max_iso,
-                    CASE
-                        WHEN TRIM(COALESCE("Tủ", '')) = '' THEN 'Chưa phân tủ'
-                        ELSE TRIM("Tủ")
-                    END AS "Tủ",
-                    CASE
-                        WHEN TRIM(COALESCE("Ngăn", '')) = '' THEN 'Chưa phân ngăn'
-                        ELSE TRIM("Ngăn")
-                    END AS "Ngăn",
-                    COUNT(DISTINCT NULLIF(TRIM(COALESCE("Số CT", '')), '')) AS "Số lượng Số CT",
-                    COUNT(*) AS "Số dòng"
-                FROM vouchers
-                WHERE
-                    TRIM(COALESCE("Tủ", '')) = ''
-                    OR TRIM("Tủ") = 'Chưa phân tủ'
-                    OR TRIM(COALESCE("Ngăn", '')) = ''
-                    OR TRIM("Ngăn") = 'Chưa phân ngăn'
-                GROUP BY 1, 2, 5, 6
-                ORDER BY 1, 2
-                """
-            )
-            if unassigned_df.empty:
-                st.success("Tất cả các cuốn chứng từ đều đã được gán Tủ và Ngăn.")
-            else:
-                unassigned_df["Từ ngày"] = unassigned_df["min_iso"].apply(fmt_vn_date)
-                unassigned_df["Đến ngày"] = unassigned_df["max_iso"].apply(fmt_vn_date)
-                st.caption(f"Có **{len(unassigned_df):,}** nhóm cuốn chưa có Tủ hoặc Ngăn.")
-                st.dataframe(
-                    unassigned_df[
-                        [
-                            "Tên Cuốn chứng từ",
-                            "Loại Chứng từ",
-                            "Từ ngày",
-                            "Đến ngày",
-                            "Tủ",
-                            "Ngăn",
-                            "Số lượng Số CT",
-                            "Số dòng",
-                        ]
-                    ],
-                    use_container_width=True,
-                    hide_index=True,
-                )
-
-    if show_all or has_valid_hits:
-        st.subheader("🗺️ Sơ đồ lưu trữ" if show_all else "🗺️ Sơ đồ vị trí khớp điều kiện tra cứu")
+    if show_all or show_unassigned_binders or has_valid_hits:
+        st.subheader("🗺️ Sơ đồ lưu trữ" if (show_all or show_unassigned_binders) else "🗺️ Sơ đồ vị trí khớp điều kiện tra cứu")
         matched_binders = None
         if has_valid_hits:
             matched_binders = set(
                 hit_df["Tên Cuốn chứng từ"].fillna("").astype(str).str.strip().replace("", "(Chưa đặt tên cuốn)").unique().tolist()
             )
-        render_visual_map(highlight_binders=matched_binders)
+        render_visual_map(
+            highlight_binders=matched_binders,
+            show_unassigned_cabinet=show_unassigned_binders,
+            show_assigned_cabinets=(show_all or has_valid_hits),
+        )
 
         selected_binder = st.session_state.get("selected_map_binder")
         if selected_binder:
@@ -1802,11 +1784,19 @@ with tab_search:
             detail.loc[detail["_binder_label"] == "", "_binder_label"] = "(Chưa đặt tên cuốn)"
             detail["_cabinet_label"] = detail["Tủ"].fillna("").astype(str).str.strip().replace("", "Chưa phân tủ")
             detail["_drawer_label"] = detail["Ngăn"].fillna("").astype(str).str.strip().replace("", "Chưa phân ngăn")
-            detail = detail[
-                (detail["_binder_label"] == selected_binder)
-                & (detail["_cabinet_label"] == str(st.session_state.get("selected_map_cabinet")))
-                & (detail["_drawer_label"] == str(st.session_state.get("selected_map_drawer")))
-            ]
+            sel_cab_now = str(st.session_state.get("selected_map_cabinet"))
+            sel_drw_now = str(st.session_state.get("selected_map_drawer"))
+            if sel_cab_now == UNASSIGNED_CAB_TITLE:
+                detail = detail[
+                    (detail["_binder_label"] == selected_binder)
+                    & ((detail["_cabinet_label"] == "Chưa phân tủ") | (detail["_drawer_label"] == "Chưa phân ngăn"))
+                ]
+            else:
+                detail = detail[
+                    (detail["_binder_label"] == selected_binder)
+                    & (detail["_cabinet_label"] == sel_cab_now)
+                    & (detail["_drawer_label"] == sel_drw_now)
+                ]
             st.divider()
             st.subheader(f"📋 Chứng từ trong cuốn: {selected_binder}")
             if detail.empty:
