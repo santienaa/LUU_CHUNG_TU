@@ -1261,7 +1261,7 @@ def render_visual_map(
     show_unassigned_cabinet: bool = False,
     show_assigned_cabinets: bool = True,
 ):
-    """Sơ đồ giữ nguyên tọa độ Cột/Dòng/merge từ layout_df; hỗ trợ hiển thị tủ ảo CHƯA PHÂN TỦ, NGĂN."""
+    """Sơ đồ giữ nguyên tọa độ Cột/Dòng/merge từ layout_df; hỗ trợ hiển thị tủ ảo CHƯA PHÂN TỦ, NGĂN và kéo thả nhiều cuốn."""
     agg_map = query_sql(
         """
         SELECT
@@ -1428,7 +1428,7 @@ def render_visual_map(
                 "drawer": st.session_state.get("selected_map_drawer"),
             },
         },
-        key="cabinet_map_interactive_v1",
+        key="cabinet_map_interactive_v2",
         default=None,
     )
     if not isinstance(event, dict):
@@ -1438,7 +1438,13 @@ def render_visual_map(
         return
     st.session_state["_cabinet_map_last_event"] = event_id
     action = event.get("action")
-    if action == "select":
+
+    if action == "clear_select":
+        st.session_state.selected_map_binder = None
+        st.session_state.selected_map_cabinet = None
+        st.session_state.selected_map_drawer = None
+        st.rerun()
+    elif action == "select":
         st.session_state.selected_map_binder = event.get("binder")
         st.session_state.selected_map_cabinet = event.get("cabinet")
         st.session_state.selected_map_drawer = event.get("drawer")
@@ -1469,6 +1475,39 @@ def render_visual_map(
                 st.session_state.selected_map_binder = binder_name
                 st.session_state.selected_map_cabinet = new_cab
                 st.session_state.selected_map_drawer = target_ngan
+                st.rerun()
+    elif action == "move_batch":
+        items = event.get("items") or []
+        new_cab = str(event.get("toCabinet", ""))
+        new_drawer = str(event.get("toDrawer", ""))
+        if items and new_cab and new_drawer:
+            df_now = st.session_state.get("voucher_df", pd.DataFrame()).copy()
+            b_col = df_now["Tên Cuốn chứng từ"].fillna("").astype(str).str.strip()
+            tu_col = df_now["Tủ"].fillna("").astype(str).str.strip().replace("", "Chưa phân tủ")
+            ngan_col = df_now["Ngăn"].fillna("").astype(str).str.strip().replace("", "Chưa phân ngăn")
+            target_tu = "Chưa phân tủ" if new_cab == UNASSIGNED_CAB_TITLE else new_cab
+            target_ngan = "Chưa phân ngăn" if new_cab == UNASSIGNED_CAB_TITLE else new_drawer
+            changed = False
+            for it in items:
+                b_name = str(it.get("binder", ""))
+                old_cab = str(it.get("fromCabinet", ""))
+                old_drawer = str(it.get("fromDrawer", ""))
+                if not b_name or (old_cab, old_drawer) == (new_cab, new_drawer):
+                    continue
+                if old_cab == UNASSIGNED_CAB_TITLE:
+                    mask = b_col.eq(b_name) & ((tu_col == "Chưa phân tủ") | (ngan_col == "Chưa phân ngăn"))
+                else:
+                    mask = b_col.eq(b_name) & tu_col.eq(old_cab) & ngan_col.eq(old_drawer)
+                if mask.any():
+                    df_now.loc[mask, "Tủ"] = target_tu
+                    df_now.loc[mask, "Ngăn"] = target_ngan
+                    changed = True
+            if changed:
+                st.session_state.voucher_df = df_now
+                sync_vouchers_to_duckdb(df_now)
+                st.session_state.selected_map_binder = None
+                st.session_state.selected_map_cabinet = None
+                st.session_state.selected_map_drawer = None
                 st.rerun()
 
 
