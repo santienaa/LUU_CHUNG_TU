@@ -9,6 +9,7 @@
     font-family: Arial, sans-serif;
     color: #172033;
     background: transparent;
+    overflow-x: auto;
   }
   .toolbar {
     display: flex;
@@ -40,8 +41,9 @@
   .btn-clear:hover { background: #f1f5f9; }
   .cabins {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
     gap: 14px;
+    align-items: start;
   }
   .cab {
     border: 1.5px solid #cbd5e1;
@@ -61,10 +63,12 @@
     padding: 4px 4px 10px;
     border-bottom: 1px solid #d5dde7;
     margin-bottom: 10px;
+    word-break: break-word;
   }
   .drawers {
     display: grid;
     gap: 8px;
+    align-items: stretch;
   }
   .drawer {
     border: 1px solid #aab8c8;
@@ -72,6 +76,8 @@
     padding: 8px;
     background: linear-gradient(135deg, #eaf0f6, #f8fafc);
     min-width: 0;
+    display: flex;
+    flex-direction: column;
     transition: background .22s, border-color .22s, box-shadow .22s;
   }
   .drawer.over {
@@ -83,25 +89,32 @@
     font-size: 13px;
     font-weight: 700;
     margin-bottom: 6px;
+    line-height: 1.3;
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
   .binders {
     display: flex;
     flex-wrap: wrap;
-    gap: 5px;
-    min-height: 25px;
+    align-content: flex-start;
+    gap: 6px;
+    min-height: 30px;
+    flex: 1;
   }
   .binder {
     font-size: 11px;
-    line-height: 1.25;
-    padding: 5px 7px;
+    line-height: 1.35;
+    padding: 5px 8px;
     border: 1px solid #d5dde7;
     border-radius: 7px;
     background: linear-gradient(135deg, #fff, #f4f7fb);
     cursor: grab;
-    white-space: nowrap;
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
+    word-break: break-word;
     max-width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
     user-select: none;
     transition: transform .18s, background .22s, border-color .22s, box-shadow .22s;
   }
@@ -153,11 +166,17 @@
     type: 'streamlit:componentReady',
     apiVersion: 1
   }, '*');
-  const setFrameHeight = () => parent.postMessage({
-    isStreamlitMessage: true,
-    type: 'streamlit:setFrameHeight',
-    height: document.body.scrollHeight + 10
-  }, '*');
+  const setFrameHeight = () => {
+    const h = Math.max(
+      document.body.scrollHeight,
+      document.documentElement.scrollHeight
+    ) + 14;
+    parent.postMessage({
+      isStreamlitMessage: true,
+      type: 'streamlit:setFrameHeight',
+      height: h
+    }, '*');
+  };
 
   let currentData = null;
   let selectedList = [];
@@ -188,6 +207,25 @@
     selectedList = selectedList.filter(x => validKeys.has(itemKey(x.cabinet, x.drawer, x.binder)));
   }
 
+  function computeOptimalColMinWidth(cab) {
+    const cols = Math.max(1, Number(cab.cols) || 1);
+    const drawers = cab.drawers || [];
+    let maxSingleSpanLen = 14;
+
+    drawers.forEach(d => {
+      const span = Math.max(1, (Number(d.colEnd) || Number(d.colStart) || 1) - (Number(d.colStart) || 1) + 1);
+      const headLen = String(d.label || '').length;
+      const binderLens = (d.binders || []).map(b => String(b.name || '').length);
+      const longestBinder = binderLens.length ? Math.max(...binderLens) : 0;
+      const effectiveLen = Math.max(headLen, Math.min(longestBinder, 32));
+      maxSingleSpanLen = Math.max(maxSingleSpanLen, Math.ceil(effectiveLen / span));
+    });
+
+    // Quy đổi độ dài ký tự sang px tối thiểu cho mỗi cột lưới để hạn chế cắt chữ
+    const px = Math.max(115, Math.min(260, maxSingleSpanLen * 6.8 + 28));
+    return `${px}px`;
+  }
+
   function render(data) {
     currentData = data || {};
     syncSelectionFromArgs(currentData);
@@ -195,7 +233,6 @@
     const root = document.getElementById('root');
     root.innerHTML = '';
 
-    // Toolbar trạng thái chọn nhiều
     if (selectedList.length > 0) {
       const bar = document.createElement('div');
       bar.className = 'toolbar';
@@ -220,6 +257,11 @@
       const cab = document.createElement('section');
       cab.className = 'cab';
 
+      const colCount = Math.max(1, Number(c.cols) || 1);
+      if (colCount >= 3) {
+        cab.style.gridColumn = '1 / -1';
+      }
+
       const title = document.createElement('div');
       title.className = 'cabtitle';
       title.textContent = '🗄️ ' + c.name;
@@ -227,7 +269,8 @@
 
       const grid = document.createElement('div');
       grid.className = 'drawers';
-      grid.style.gridTemplateColumns = `repeat(${c.cols}, minmax(0, 1fr))`;
+      const minColPx = computeOptimalColMinWidth(c);
+      grid.style.gridTemplateColumns = `repeat(${colCount}, minmax(${minColPx}, 1fr))`;
 
       (c.drawers || []).forEach(d => {
         const box = document.createElement('div');
@@ -271,6 +314,7 @@
                 selectedList.push({ binder: b.name, cabinet: c.name, drawer: d.name });
               }
               render(currentData);
+              setFrameHeight();
             } else {
               selectedList = [{ binder: b.name, cabinet: c.name, drawer: d.name }];
               render(currentData);
@@ -347,7 +391,7 @@
     hint.textContent = 'Nhấp vào cuốn để xem chứng từ · Giữ Ctrl (hoặc Cmd trên Mac) + Nhấp để chọn nhiều cuốn · Kéo 1 cuốn đang chọn sang ngăn khác để chuyển cả nhóm.';
     root.append(hint);
 
-    setFrameHeight();
+    requestAnimationFrame(() => setFrameHeight());
   }
 
   window.addEventListener('message', (e) => {
@@ -356,6 +400,7 @@
       render(m.args.data || {});
     }
   });
+  window.addEventListener('resize', () => setFrameHeight());
   ready();
 </script>
 </body>
