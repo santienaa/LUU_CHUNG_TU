@@ -1437,7 +1437,7 @@ def render_visual_map(
 
 
 # ==========================================
-# 4. THANH TRÊN: TẢI FILE MẪU / UPLOAD / TẢI FILE VỀ PC
+# 4. THANH TRÊN: TẢI FILE MẪU / UPLOAD (GHI ĐÈ & GHÉP TIẾP) / TẢI FILE VỀ PC
 # ==========================================
 st.title("🗄️ Quản Lý & Định Vị Chứng Từ Lưu Trữ")
 
@@ -1548,13 +1548,32 @@ if source_mode == "Google Sheets":
 else:
     up_col, exp_col = st.columns([2.6, 1.4])
     with up_col:
+        merge_mode = "Ghi đè dữ liệu hiện tại"
+        dedup_on_append = False
+        if not cur_df.empty:
+            m_c1, m_c2 = st.columns([1.6, 1.4])
+            with m_c1:
+                merge_mode = st.radio(
+                    "Cách nạp file mới:",
+                    ["Ghi đè dữ liệu hiện tại", "Ghép tiếp vào dữ liệu đang có"],
+                    horizontal=True,
+                    key="excel_merge_mode",
+                )
+            with m_c2:
+                if merge_mode == "Ghép tiếp vào dữ liệu đang có":
+                    dedup_on_append = st.checkbox(
+                        "Bỏ dòng trùng khi ghép",
+                        value=True,
+                        key="excel_dedup_append",
+                    )
+
         uploaded = st.file_uploader(
             "Upload file chứng từ từ PC (.xlsx / .xls)",
             type=["xlsx", "xls"],
             label_visibility="collapsed",
         )
         if uploaded is not None:
-            file_sig = f"{uploaded.name}_{uploaded.size}"
+            file_sig = f"{uploaded.name}_{uploaded.size}_{merge_mode}_{dedup_on_append}"
             if st.session_state.get("_loaded_sig") != file_sig:
                 file_bytes = uploaded.getvalue()
                 xl = pd.ExcelFile(io.BytesIO(file_bytes))
@@ -1564,16 +1583,59 @@ else:
                     else ("kvct" if "kvct" in xl.sheet_names else xl.sheet_names[0])
                 )
                 raw = read_excel_fast(file_bytes, sheet_default)
-                norm_df = normalize_uploaded_df(raw)
-                st.session_state.voucher_df = norm_df
-                sync_vouchers_to_duckdb(norm_df)
+                new_df = normalize_uploaded_df(raw)
 
-                layout_raw = None
+                layout_raw_new = None
                 if "so_do_tu_ngan" in xl.sheet_names:
-                    layout_raw = read_excel_fast(file_bytes, "so_do_tu_ngan")
-                restore_cabinet_map_from_layout_and_db(layout_raw)
+                    layout_raw_new = read_excel_fast(file_bytes, "so_do_tu_ngan")
 
-                st.session_state.source_filename = uploaded.name
+                if merge_mode == "Ghép tiếp vào dữ liệu đang có" and not cur_df.empty:
+                    combined_df = pd.concat([cur_df, new_df], ignore_index=True)
+                    if dedup_on_append:
+                        subset_cols = [
+                            "Số CT",
+                            "Ngày CT",
+                            "Loại Chứng từ",
+                            "Bộ phận",
+                            "Tên Cuốn chứng từ",
+                            "Tủ",
+                            "Ngăn",
+                        ]
+                        combined_df = combined_df.drop_duplicates(
+                            subset=subset_cols, keep="first"
+                        ).reset_index(drop=True)
+                    combined_df["STT"] = range(1, len(combined_df) + 1)
+
+                    _apply_df_update(combined_df)
+
+                    old_layout = st.session_state.get("layout_df", pd.DataFrame(columns=LAYOUT_COLS))
+                    norm_new_layout = _normalize_loaded_layout(
+                        layout_raw_new,
+                        default_cols=int(st.session_state.get("cabinet_grid_cols", 2)),
+                    )
+                    if not norm_new_layout.empty:
+                        merged_layout = pd.concat([old_layout, norm_new_layout], ignore_index=True)
+                        merged_layout["_k_tu"] = merged_layout["Tủ"].map(_norm_key)
+                        merged_layout["_k_ngan"] = merged_layout["Ngăn"].map(_norm_key)
+                        merged_layout = (
+                            merged_layout.drop_duplicates(subset=["_k_tu", "_k_ngan"], keep="first")
+                            .drop(columns=["_k_tu", "_k_ngan"])[LAYOUT_COLS]
+                            .reset_index(drop=True)
+                        )
+                        restore_cabinet_map_from_layout_and_db(merged_layout)
+                    else:
+                        restore_cabinet_map_from_layout_and_db(old_layout)
+
+                    st.session_state.source_filename = f"GOP_{uploaded.name}"
+                    st.toast(
+                        f"Đã ghép thêm {len(new_df):,} dòng (tổng {len(combined_df):,} dòng).",
+                        icon="✅",
+                    )
+                else:
+                    _apply_df_update(new_df)
+                    restore_cabinet_map_from_layout_and_db(layout_raw_new)
+                    st.session_state.source_filename = uploaded.name
+
                 st.session_state["_loaded_sig"] = file_sig
                 st.rerun()
 
