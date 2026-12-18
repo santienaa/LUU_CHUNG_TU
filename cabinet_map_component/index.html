@@ -6,18 +6,91 @@ body{margin:0;font-family:Arial,sans-serif;color:#172033;background:transparent;
 .bar{display:flex;gap:8px;align-items:center;margin-bottom:8px;font-size:12px}
 .btn{border:1px solid #cbd5e1;background:#fff;border-radius:6px;padding:2px 8px;cursor:pointer;font-size:11px}
 .cabins{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-start;align-content:flex-start}
-.cab{border:1.5px solid #94a3b8;border-radius:14px;padding:0 12px 12px;background:linear-gradient(180deg,#f1f5f9 0%,#f8fafc 44px,#eef3f8 100%);box-shadow:0 4px 14px rgba(15,23,42,.06);min-width:0;width:fit-content;max-width:100%;flex:0 0 auto;overflow:hidden;}
+.cab {
+  border: 1.5px solid #94a3b8;
+  border-radius: 14px;
+  padding: 0 12px 12px;
+  background: linear-gradient(180deg, #f1f5f9 0%, #f8fafc 44px, #eef3f8 100%);
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.06);
+  min-width: 0;
+  width: fit-content;
+  max-width: 100%;
+  flex: 0 0 auto;
+  overflow: hidden;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, background 0.16s ease;}
+.cab:hover {
+  border-color: #475569;
+  box-shadow: 0 8px 22px rgba(15, 23, 42, 0.12);}
 const cab=document.createElement('section');
 cab.className='cab';
 cab.style.maxWidth='100%';
-.cabtitle{display:flex;align-items:center;justify-content:center;gap:6px;text-align:center;font-size:14px;font-weight:700;letter-spacing:.2px;color:#0f172a;background:#e2e8f0;margin:0 -12px 10px;padding:9px 14px;border-bottom:1px solid #cbd5e1;overflow-wrap:anywhere;}
+.cabtitle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  text-align: center;
+  font-size: 14px;
+  font-weight: 800;
+  letter-spacing: 0.3px;
+  color: #0f172a;
+  background: #e2e8f0;
+  margin: 0 -12px 10px;
+  padding: 9px 14px;
+  border-bottom: 1px solid #cbd5e1;
+  overflow-wrap: anywhere;
+  transition: background-color 0.16s ease, color 0.16s ease;}
+.cab:hover .cabtitle {background: #cbd5e1;color: #020617;}
+
+  
 .drawers{display:grid;gap:6px;grid-auto-rows:minmax(0,1fr);align-items:stretch;}
-.drawer{border:1px solid #b6c3d1;border-radius:9px;padding:6px 7px;background:#ffffff;min-width:0;width:100%;height:100%;max-width:100%;display:flex;flex-direction:column;}
+.drawer {
+  border: 1px solid #b6c3d1;
+  border-radius: 9px;
+  padding: 6px 7px;
+  background: #ffffff;
+  min-width: 0;
+  width: 100%;
+  height: 100%;
+  max-width: 100%;
+  display: flex;
+  flex-direction: column;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, background-color 0.16s ease;
+}
+.drawer:hover {
+  border-color: #3b82f6;
+  background: #f8fbff;
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.16);
+}
 .drawer.span-y{align-self:stretch;}
-.drawer.over{background:#dceafe;border:1px dashed #4f83c2}
+.drawer.over{background: #dceafe;border: 1.5px dashed #2563eb;}
 .drawerhead{font-size:12.5px;font-weight:700;color:#1e293b;margin-bottom:5px;padding-bottom:3px;border-bottom:1px dashed #e2e8f0;overflow-wrap:anywhere;}
 .binders{display:flex;flex-direction:column;align-items:flex-start;gap:3px;min-height:0;flex:1 1 auto;}
-.binder{display:block;font-size:11px;line-height:1.2;padding:3px 6px;border:1px solid #d5dde7;border-radius:6px;background:#fff;cursor:grab;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;width:fit-content;max-width:100%;flex:0 0 auto;user-select:none}
+.binder {
+  display: block;
+  font-size: 11px;
+  line-height: 1.25;
+  padding: 4px 7px;
+  border: 1px solid #d5dde7;
+  border-radius: 6px;
+  background: #fff;
+  cursor: grab;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
+  width: fit-content;
+  max-width: 100%;
+  flex: 0 0 auto;
+  user-select: none;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease, background-color 0.14s ease, transform 0.14s ease;
+}
+.binder:hover {
+  border-color: #2563eb;
+  background: #eff6ff;
+  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.18);
+  transform: translateY(-1px);
+}
 .binder.hit{background:#fff4d6;border-color:#d6a94b}
 .binder.selected{outline:2px solid #2563eb;background:#dbeafe;border-color:#3b82f6;font-weight:600}
 .binder.dragging{opacity:.35}
@@ -34,11 +107,13 @@ const send=(v)=>parent.postMessage({isStreamlitMessage:true,type:'streamlit:setC
 const ready=()=>parent.postMessage({isStreamlitMessage:true,type:'streamlit:componentReady',apiVersion:1},'*');
 const fit=()=>parent.postMessage({isStreamlitMessage:true,type:'streamlit:setFrameHeight',height:document.body.scrollHeight+14},'*');
 function prunePicked(){const valid=new Set();(dataCur.cabinets||[]).forEach(c=>(c.drawers||[]).forEach(d=>(d.binders||[]).forEach(b=>valid.add(keyOf(c.name,d.name,b.name)))));picked=picked.filter(x=>valid.has(keyOf(x.cabinet,x.drawer,x.binder)));}
+
+const escapeHtml = (s) => String(s ?? '').replace(/[&<>"']/g, (ch) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[ch]));  
 function render(d){dataCur=d||{};prunePicked();const root=document.getElementById('root');root.innerHTML='';
 if(picked.length){const bar=document.createElement('div');bar.className='bar';bar.innerHTML=`<span>Đã chọn <b>${picked.length}</b> cuốn</span>`;const clr=document.createElement('button');clr.className='btn';clr.textContent='Bỏ chọn';clr.onclick=()=>{picked=[];render(dataCur);send({action:'clear_select'})};bar.append(clr);root.append(bar)}
 const gridCabs=document.createElement('div');gridCabs.className='cabins';
 (dataCur.cabinets||[]).forEach(c=>{const cab=document.createElement('section');cab.className='cab';const cols=Math.max(1,Number(c.cols)||1);
-const t=document.createElement('div');t.className='cabtitle';t.textContent='🗄️ '+c.name;cab.append(t);
+const t = document.createElement('div');t.className = 'cabtitle';t.innerHTML = `<span aria-hidden="true">🗄️</span><strong>${escapeHtml(c.name)}</strong>`;cab.append(t);
 const g=document.createElement('div');g.className='drawers';
 const minW=Math.max(110,Math.min(260,Math.max(...(c.drawers||[]).map(dr=>{const sp=Math.max(1,(dr.colEnd||dr.colStart||1)-(dr.colStart||1)+1);const mx=Math.max(String(dr.label||'').length,...(dr.binders||[]).map(x=>Math.min(String(x.name||'').length,34)));return Math.ceil(mx/sp)*6.2+28}),16)));
 g.style.gridTemplateColumns=`repeat(${cols},minmax(${minW}px,1fr))`;
