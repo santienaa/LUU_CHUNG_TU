@@ -1684,9 +1684,17 @@ with tab_search:
     with f3_to: f_den_ngay = st.text_input("Đến ngày", placeholder="31/01/2026", key="search_den_ngay")
     with f4: f_cuon = st.selectbox("Tên Cuốn chứng từ", cuon_options, key="search_cuon")
 
-    o1, o2 = st.columns([1, 1])
-    with o1: show_all = st.checkbox("Hiện toàn bộ sơ đồ", value=True, key="show_all_map")
-    with o2: search_clicked = st.button("🔍 TRA CỨU", type="primary", use_container_width=True, key="btn_run_search")
+    o1, o2, o3 = st.columns([0.85, 1.25, 1.4])
+    with o1:
+        show_all = st.checkbox("Hiện toàn bộ sơ đồ", value=True, key="show_all_map")
+    with o2:
+        show_unassigned_binders = st.checkbox(
+            "Hiện cuốn chưa có tủ, ngăn",
+            value=False,
+            key="show_unassigned_binders",
+        )
+    with o3:
+        search_clicked = st.button("🔍 TRA CỨU", type="primary", use_container_width=True, key="btn_run_search")
 
     if search_clicked:
         result_df, has_filter, date_err = filter_by_columns_duckdb(f_so_ct, f_loai_ct, f_tu_ngay, f_den_ngay, f_cuon)
@@ -1718,6 +1726,64 @@ with tab_search:
         st.warning("Bạn chưa nhập hoặc chọn điều kiện lọc. Hãy nhập ít nhất một điều kiện rồi nhấn TRA CỨU.")
     elif st.session_state.search_executed and has_filter and hit_df.empty:
         st.warning("Không tìm thấy chứng từ nào khớp với điều kiện lọc hiện tại.")
+
+    if show_unassigned_binders:
+        st.subheader("📌 Danh sách cuốn chưa có Tủ / Ngăn")
+        if cur_df.empty:
+            st.info("Chưa có dữ liệu chứng từ.")
+        else:
+            unassigned_df = query_sql(
+                """
+                SELECT
+                    CASE
+                        WHEN TRIM(COALESCE("Tên Cuốn chứng từ", '')) = '' THEN '(Chưa đặt tên cuốn)'
+                        ELSE TRIM("Tên Cuốn chứng từ")
+                    END AS "Tên Cuốn chứng từ",
+                    COALESCE("Loại Chứng từ", '') AS "Loại Chứng từ",
+                    MIN(NULLIF(COALESCE("_iso_date", ''), '')) AS min_iso,
+                    MAX(NULLIF(COALESCE("_iso_date", ''), '')) AS max_iso,
+                    CASE
+                        WHEN TRIM(COALESCE("Tủ", '')) = '' THEN 'Chưa phân tủ'
+                        ELSE TRIM("Tủ")
+                    END AS "Tủ",
+                    CASE
+                        WHEN TRIM(COALESCE("Ngăn", '')) = '' THEN 'Chưa phân ngăn'
+                        ELSE TRIM("Ngăn")
+                    END AS "Ngăn",
+                    COUNT(DISTINCT NULLIF(TRIM(COALESCE("Số CT", '')), '')) AS "Số lượng Số CT",
+                    COUNT(*) AS "Số dòng"
+                FROM vouchers
+                WHERE
+                    TRIM(COALESCE("Tủ", '')) = ''
+                    OR TRIM("Tủ") = 'Chưa phân tủ'
+                    OR TRIM(COALESCE("Ngăn", '')) = ''
+                    OR TRIM("Ngăn") = 'Chưa phân ngăn'
+                GROUP BY 1, 2, 5, 6
+                ORDER BY 1, 2
+                """
+            )
+            if unassigned_df.empty:
+                st.success("Tất cả các cuốn chứng từ đều đã được gán Tủ và Ngăn.")
+            else:
+                unassigned_df["Từ ngày"] = unassigned_df["min_iso"].apply(fmt_vn_date)
+                unassigned_df["Đến ngày"] = unassigned_df["max_iso"].apply(fmt_vn_date)
+                st.caption(f"Có **{len(unassigned_df):,}** nhóm cuốn chưa có Tủ hoặc Ngăn.")
+                st.dataframe(
+                    unassigned_df[
+                        [
+                            "Tên Cuốn chứng từ",
+                            "Loại Chứng từ",
+                            "Từ ngày",
+                            "Đến ngày",
+                            "Tủ",
+                            "Ngăn",
+                            "Số lượng Số CT",
+                            "Số dòng",
+                        ]
+                    ],
+                    use_container_width=True,
+                    hide_index=True,
+                )
 
     if show_all or has_valid_hits:
         st.subheader("🗺️ Sơ đồ lưu trữ" if show_all else "🗺️ Sơ đồ vị trí khớp điều kiện tra cứu")
