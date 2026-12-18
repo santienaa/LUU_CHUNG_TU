@@ -2,7 +2,7 @@ import io
 import math
 import os
 import re
-import textwrap
+import threading
 from datetime import date, datetime
 import duckdb
 import pandas as pd
@@ -10,7 +10,7 @@ import streamlit as st
 import streamlit.components.v1
 
 st.set_page_config(
-    page_title="Quản Lý & Định Vị Chứng Từ (Excel PC)",
+    page_title="Quản Lý & Định Vị Chứng Từ Lưu Trữ",
     page_icon="🗄️",
     layout="wide",
 )
@@ -30,6 +30,8 @@ LAYOUT_COLS = ["Tủ", "Ngăn", "Cột", "Dòng", "Số cột lưới"]
 SPAN_PATTERN = re.compile(r"\(\s*C(\d+)(?:\s*[-–]\s*C?(\d+))?\s*[-–]\s*D(\d+)\s*\)", re.IGNORECASE)
 ROW_SPAN_PATTERN = re.compile(r"\(\s*C(\d+)(?:\s*[-–]\s*C?(\d+))?\s*[-–]\s*D(\d+)(?:\s*[-–]\s*D?(\d+))?\s*\)", re.IGNORECASE)
 UNASSIGNED_CAB_TITLE = "CHƯA PHÂN TỦ, NGĂN"
+
+_DB_LOCK = threading.Lock()
 
 
 def parse_drawer_box(drawer_label: str) -> tuple[int | None, int | None, int | None, int | None]:
@@ -114,39 +116,71 @@ def get_db_conn():
 
 def sync_vouchers_to_duckdb(df: pd.DataFrame):
     con = get_db_conn()
-    if df is None or df.empty:
-        empty_df = pd.DataFrame(columns=STANDARD_COLS + ["_iso_date"])
-        empty_df["STT"] = pd.Series(dtype="float64")
-        for c in STANDARD_COLS + ["_iso_date"]:
-            if c != "STT":
-                empty_df[c] = pd.Series(dtype="str")
-        con.register("_tmp_vouchers", empty_df)
-        con.execute("CREATE OR REPLACE TABLE vouchers AS SELECT * FROM _tmp_vouchers")
-        con.unregister("_tmp_vouchers")
-        return
-    work = df.copy()
-    for col in STANDARD_COLS + ["_iso_date"]:
-        if col not in work.columns:
-            work[col] = ""
-    work["STT"] = pd.to_numeric(work["STT"], errors="coerce")
-    for c in STANDARD_COLS + ["_iso_date"]:
-        if c != "STT":
-            work[c] = work[c].fillna("").astype(str)
-    work = work[STANDARD_COLS + ["_iso_date"]]
-    con.register("_tmp_vouchers", work)
-    con.execute("CREATE OR REPLACE TABLE vouchers AS SELECT * FROM _tmp_vouchers")
-    con.unregister("_tmp_vouchers")
+    with _DB_LOCK:
+        cur = con.cursor()
+        try:
+            if df is None or df.empty:
+                empty_df = pd.DataFrame(columns=STANDARD_COLS + ["_iso_date"])
+                empty_df["STT"] = pd.Series(dtype="float64")
+                for c in STANDARD_COLS + ["_iso_date"]:
+                    if c != "STT":
+                        empty_df[c] = pd.Series(dtype="str")
+                cur.register("_tmp_vouchers", empty_df)
+                cur.execute("CREATE OR REPLACE TABLE vouchers AS SELECT * FROM _tmp_vouchers")
+                cur.unregister("_tmp_vouchers")
+                return
+            work = df.copy()
+            for col in STANDARD_COLS + ["_iso_date"]:
+                if col not in work.columns:
+                    work[col] = ""
+            work["STT"] = pd.to_numeric(work["STT"], errors="coerce")
+            for c in STANDARD_COLS + ["_iso_date"]:
+                if c != "STT":
+                    work[c] = work[c].fillna("").astype(str)
+            work = work[STANDARD_COLS + ["_iso_date"]]
+            cur.register("_tmp_vouchers", work)
+            cur.execute("CREATE OR REPLACE TABLE vouchers AS SELECT * FROM _tmp_vouchers")
+            cur.unregister("_tmp_vouchers")
+        finally:
+            cur.close()
 
 
 def query_sql(sql: str, params: list | None = None) -> pd.DataFrame:
     con = get_db_conn()
-    try:
-        con.execute("SELECT 1 FROM vouchers LIMIT 1").fetchall()
-    except duckdb.CatalogException:
-        sync_vouchers_to_duckdb(st.session_state.get("voucher_df", pd.DataFrame()))
-    if params:
-        return con.execute(sql, params).df()
-    return con.execute(sql).df()
+    with _DB_LOCK:
+        cur = con.cursor()
+        try:
+            try:
+                cur.execute("SELECT 1 FROM vouchers LIMIT 1").fetchall()
+            except duckdb.CatalogException:
+                df_src = st.session_state.get("voucher_df", pd.DataFrame())
+                if df_src is None or df_src.empty:
+                    empty_df = pd.DataFrame(columns=STANDARD_COLS + ["_iso_date"])
+                    empty_df["STT"] = pd.Series(dtype="float64")
+                    for c in STANDARD_COLS + ["_iso_date"]:
+                        if c != "STT":
+                            empty_df[c] = pd.Series(dtype="str")
+                    cur.register("_tmp_vouchers", empty_df)
+                    cur.execute("CREATE OR REPLACE TABLE vouchers AS SELECT * FROM _tmp_vouchers")
+                    cur.unregister("_tmp_vouchers")
+                else:
+                    work = df_src.copy()
+                    for col in STANDARD_COLS + ["_iso_date"]:
+                        if col not in work.columns:
+                            work[col] = ""
+                    work["STT"] = pd.to_numeric(work["STT"], errors="coerce")
+                    for c in STANDARD_COLS + ["_iso_date"]:
+                        if c != "STT":
+                            work[c] = work[c].fillna("").astype(str)
+                    work = work[STANDARD_COLS + ["_iso_date"]]
+                    cur.register("_tmp_vouchers", work)
+                    cur.execute("CREATE OR REPLACE TABLE vouchers AS SELECT * FROM _tmp_vouchers")
+                    cur.unregister("_tmp_vouchers")
+            if params:
+                return cur.execute(sql, params).df()
+            return cur.execute(sql).df()
+        finally:
+            cur.close()
 
 
 def parse_vn_date(val):
@@ -205,6 +239,8 @@ if "custom_row_specs" not in st.session_state:
     st.session_state.custom_row_specs = ["1-6", "6", "1-3, 4-5, 6", "1, 5-6"]
 if "custom_col_specs" not in st.session_state:
     st.session_state.custom_col_specs = ["1-4", "4", "1-2, 3-4"]
+if "table_view_mode" not in st.session_state:
+    st.session_state.table_view_mode = "none"
 
 
 def _norm_key(s: str) -> str:
@@ -225,13 +261,21 @@ def parse_drawer_span(drawer_label: str) -> tuple[int | None, int | None, int | 
 
 def split_drawer_name(drawer_label: str) -> tuple[str, str]:
     s = str(drawer_label or "").strip()
-    m = SPAN_PATTERN.search(s)
+    m = ROW_SPAN_PATTERN.search(s)
     if m:
         prefix = s[: m.start()].strip()
         c1 = int(m.group(1))
         c2 = int(m.group(2)) if m.group(2) is not None else c1
         d1 = int(m.group(3))
-        coord_tag = f"(C{c1}-D{d1})" if c1 == c2 else f"(C{c1}-{c2}-D{d1})"
+        d2 = int(m.group(4)) if m.group(4) is not None else d1
+        if c1 == c2 and d1 == d2:
+            coord_tag = f"(C{c1}-D{d1})"
+        elif c1 != c2 and d1 == d2:
+            coord_tag = f"(C{c1}-{c2}-D{d1})"
+        elif c1 == c2 and d1 != d2:
+            coord_tag = f"(C{c1}-D{d1}-{d2})"
+        else:
+            coord_tag = f"(C{c1}-{c2}-D{d1}-{d2})"
         return prefix, coord_tag
     return s, ""
 
@@ -240,7 +284,7 @@ def build_drawer_name(new_prefix: str, coord_tag: str) -> str:
     clean_pre = " ".join((new_prefix or "").strip().split())
     if not clean_pre:
         return ""
-    clean_pre = SPAN_PATTERN.sub("", clean_pre).strip()
+    clean_pre = ROW_SPAN_PATTERN.sub("", clean_pre).strip()
     if not clean_pre:
         return ""
     return f"{clean_pre} {coord_tag}" if coord_tag else clean_pre
@@ -314,22 +358,29 @@ def _normalize_loaded_layout(raw_layout: pd.DataFrame | None, default_cols: int 
         ngan_str = r["Ngăn"]
         if ngan_str.lower() in ("nan", "none") or ngan_str == "Chưa phân ngăn":
             ngan_str = ""
-        c1_ex, c2_ex, d_ex = parse_drawer_span(ngan_str)
+        c1_ex, c2_ex, d1_ex, d2_ex = parse_drawer_box(ngan_str)
         c_val = int(r["Cột"]) if pd.notna(r["Cột"]) and int(r["Cột"]) >= 1 else c1_ex
-        d_val = int(r["Dòng"]) if pd.notna(r["Dòng"]) and int(r["Dòng"]) >= 1 else d_ex
+        d_val = int(r["Dòng"]) if pd.notna(r["Dòng"]) and int(r["Dòng"]) >= 1 else d1_ex
         c_val = c_val if c_val is not None else 1
         d_val = d_val if d_val is not None else 1
-        if ngan_str and (c1_ex is None or d_ex is None):
+        if ngan_str and (c1_ex is None or d1_ex is None):
             ngan_str = f"{ngan_str} (C{c_val}-D{d_val})"
-        elif ngan_str and c2_ex is not None and c2_ex > c_val:
-            ngan_str = build_drawer_name(split_drawer_name(ngan_str)[0], f"(C{c_val}-{c2_ex}-D{d_val})")
+        elif ngan_str and c2_ex is not None and d2_ex is not None and (c2_ex > c_val or d2_ex > d_val):
+            prefix = split_drawer_name(ngan_str)[0]
+            if c2_ex > c_val and d2_ex == d_val:
+                tag = f"(C{c_val}-{c2_ex}-D{d_val})"
+            elif c2_ex == c_val and d2_ex > d_val:
+                tag = f"(C{c_val}-D{d_val}-{d2_ex})"
+            else:
+                tag = f"(C{c_val}-{c2_ex}-D{d_val}-{d2_ex})"
+            ngan_str = build_drawer_name(prefix, tag)
         df.at[idx, "Ngăn"] = ngan_str
         df.at[idx, "Cột"] = int(c_val)
         df.at[idx, "Dòng"] = int(d_val)
     max_c_by_tu = df.groupby("Tủ")["Cột"].max().to_dict()
     base_c = max(1, int(default_cols or 2))
     for idx, r in df.iterrows():
-        _, c2_ex, _ = parse_drawer_span(r["Ngăn"])
+        _, c2_ex, _, _ = parse_drawer_box(r["Ngăn"])
         span_end = max(int(r["Cột"]), int(c2_ex or r["Cột"]))
         grid_c = int(r["Số cột lưới"]) if pd.notna(r["Số cột lưới"]) and int(r["Số cột lưới"]) >= 1 else max(base_c, int(max_c_by_tu.get(r["Tủ"], 1)), span_end)
         df.at[idx, "Số cột lưới"] = int(grid_c)
@@ -349,20 +400,26 @@ def rebuild_layout_df_from_map(cab_map: dict, default_cols: int = 2) -> pd.DataF
             continue
         tu_prev_cols = existing_ldf[existing_ldf["Tủ"].map(_norm_key) == _norm_key(tu_clean)]["Số cột lưới"] if not existing_ldf.empty else pd.Series(dtype="int64")
         prev_grid_c = int(tu_prev_cols.max()) if not tu_prev_cols.empty else base_cols
-        parsed = [(d, *parse_drawer_span(d)) for d in (drw_list or [])]
-        exp_c = [max(c1, c2) for _, c1, c2, _ in parsed if c1 is not None and c2 is not None]
-        exp_r = [r for _, _, _, r in parsed if r is not None]
-        unplaced = sum(1 for _, c1, _, r in parsed if c1 is None or r is None)
+        parsed = [(d, *parse_drawer_box(d)) for d in (drw_list or [])]
+        exp_c = [max(c1, c2) for _, c1, c2, _, _ in parsed if c1 is not None and c2 is not None]
+        exp_r = [max(r1, r2) for _, _, _, r1, r2 in parsed if r1 is not None and r2 is not None]
+        unplaced = sum(1 for _, c1, _, r1, _ in parsed if c1 is None or r1 is None)
         max_c = max([prev_grid_c] + exp_c)
         fb_rows = max(1, math.ceil(unplaced / max_c)) if unplaced > 0 else 1
         max_r = max([fb_rows] + exp_r)
-        occupied = {(cc, r) for _, c1, c2, r in parsed if c1 is not None and c2 is not None and r is not None for cc in range(c1, min(max_c, c2) + 1)}
+        occupied = {
+            (cc, rr)
+            for _, c1, c2, r1, r2 in parsed
+            if c1 is not None and c2 is not None and r1 is not None and r2 is not None
+            for cc in range(c1, min(max_c, c2) + 1)
+            for rr in range(r1, min(max_r, r2) + 1)
+        }
         free_iter = iter([(c, r) for r in range(1, max_r + 1) for c in range(1, max_c + 1) if (c, r) not in occupied])
         if not parsed:
             rows.append({"Tủ": tu_clean, "Ngăn": "", "Cột": 1, "Dòng": 1, "Số cột lưới": int(max_c)})
         else:
-            for d_name, c1_exp, _, r_exp in parsed:
-                c_pos, r_pos = (c1_exp, r_exp) if (c1_exp is not None and r_exp is not None) else next(free_iter, (1, 1))
+            for d_name, c1_exp, _, r1_exp, _ in parsed:
+                c_pos, r_pos = (c1_exp, r1_exp) if (c1_exp is not None and r1_exp is not None) else next(free_iter, (1, 1))
                 rows.append({"Tủ": tu_clean, "Ngăn": str(d_name).strip(), "Cột": int(c_pos), "Dòng": int(r_pos), "Số cột lưới": int(max_c)})
     return pd.DataFrame(rows, columns=LAYOUT_COLS).reset_index(drop=True) if rows else pd.DataFrame(columns=LAYOUT_COLS)
 
@@ -384,7 +441,14 @@ def restore_cabinet_map_from_layout_and_db(layout_raw: pd.DataFrame | None = Non
                 ngan_list = st.session_state.temp_cabinet_map[matched_tu]
                 if not any(_norm_key(x) == _norm_key(ngan) for x in ngan_list):
                     ngan_list.append(ngan)
-    pairs_df = query_sql('SELECT DISTINCT TRIM("Tủ") AS tu, TRIM("Ngăn") AS ngan FROM vouchers WHERE TRIM(COALESCE("Tủ", \'\')) <> \'\' AND TRIM("Tủ") <> \'Chưa phân tủ\' ORDER BY tu, ngan')
+    pairs_df = query_sql(
+        """
+        SELECT DISTINCT TRIM("Tủ") AS tu, TRIM("Ngăn") AS ngan
+        FROM vouchers
+        WHERE TRIM(COALESCE("Tủ", '')) <> '' AND TRIM("Tủ") <> 'Chưa phân tủ'
+        ORDER BY tu, ngan
+        """
+    )
     for _, r in pairs_df.iterrows():
         tu = str(r["tu"] or "").strip()
         ngan = str(r["ngan"] or "").strip()
@@ -412,7 +476,16 @@ def restore_cabinet_map_from_layout_and_db(layout_raw: pd.DataFrame | None = Non
 
 @st.cache_data(show_spinner=False)
 def make_template_excel() -> bytes:
-    guide_df = pd.DataFrame([{"STT": 1, "Số CT": "BC00001/01", "Ngày CT": "01/01/2026", "Loại Chứng từ": "BÁO CÓ NGÂN HÀNG", "Bộ phận": "ND", "Tên Cuốn chứng từ": "Cuốn BÁO CÓ NGÂN HÀNG (01/01/2026 - 31/01/2026)", "Tủ": "Tủ 01", "Ngăn": "Ngăn 1 (C1-D1)"}])
+    guide_df = pd.DataFrame([{
+        "STT": 1,
+        "Số CT": "BC00001/01",
+        "Ngày CT": "01/01/2026",
+        "Loại Chứng từ": "BÁO CÓ NGÂN HÀNG",
+        "Bộ phận": "ND",
+        "Tên Cuốn chứng từ": "Cuốn BÁO CÓ NGÂN HÀNG (01/01/2026 - 31/01/2026)",
+        "Tủ": "Tủ 01",
+        "Ngăn": "Ngăn 1 (C1-D1)",
+    }])
     layout_guide_df = rebuild_layout_df_from_map({"Tủ 01": ["Ngăn 1 (C1-D1)"]}, default_cols=2)
     buf = io.BytesIO()
     with pd.ExcelWriter(buf, engine="openpyxl") as writer:
@@ -544,7 +617,10 @@ def _apply_df_update(updated_df: pd.DataFrame):
 
 
 def _refresh_layout_df():
-    st.session_state.layout_df = rebuild_layout_df_from_map(st.session_state.temp_cabinet_map, default_cols=int(st.session_state.get("cabinet_grid_cols", 2)))
+    st.session_state.layout_df = rebuild_layout_df_from_map(
+        st.session_state.temp_cabinet_map,
+        default_cols=int(st.session_state.get("cabinet_grid_cols", 2)),
+    )
 
 
 def _init_grid_builder_state(n_rows: int = 6, n_cols: int = 5):
@@ -639,54 +715,40 @@ def _build_drawers_from_word_grid():
     for idx, reg in enumerate(sorted(regions.values(), key=lambda x: (x["r1"], x["c1"], x["id"])), start=1):
         c1, c2, r1, r2 = reg["c1"], reg["c2"], reg["r1"], reg["r2"]
         prefix = split_drawer_name(reg.get("label") or f"Ngăn {idx}")[0] or f"Ngăn {idx}"
-        tag = f"(C{c1}-D{r1})" if (c1 == c2 and r1 == r2) else (f"(C{c1}-{c2}-D{r1})" if r1 == r2 else (f"(C{c1}-D{r1}-{r2})" if c1 == c2 else f"(C{c1}-{c2}-D{r1}-{r2})"))
+        tag = (
+            f"(C{c1}-D{r1})"
+            if (c1 == c2 and r1 == r2)
+            else (
+                f"(C{c1}-{c2}-D{r1})"
+                if r1 == r2
+                else (f"(C{c1}-D{r1}-{r2})" if c1 == c2 else f"(C{c1}-{c2}-D{r1}-{r2})")
+            )
+        )
         drawers.append(f"{prefix} {tag}")
     return drawers, n_cols
 
 
-def create_cabinet_with_drawers(tu_name, num_drawers, num_cols=2, custom_row_specs=None, custom_col_specs=None):
-    clean_tu = " ".join((tu_name or "").strip().split())
-    if not clean_tu or clean_tu == "Chưa phân tủ":
-        return False, "Tên Tủ không hợp lệ."
-    if any(_norm_key(ex) == _norm_key(clean_tu) for ex in st.session_state.temp_cabinet_map):
-        return False, f"Tên Tủ '{clean_tu}' đã tồn tại."
-    created = []
-    if custom_col_specs is not None:
-        n_col = max(1, len(custom_col_specs))
-        n_row = infer_rows_from_col_specs(custom_col_specs, 4)
-        for ci, sp in enumerate(custom_col_specs, 1):
-            for d in parse_col_spec_to_drawers(sp, n_row, ci):
-                if not any(_norm_key(x) == _norm_key(d) for x in created):
-                    created.append(d)
-    elif custom_row_specs is not None:
-        n_col = max(1, int(num_cols))
-        for ri, sp in enumerate(custom_row_specs, 1):
-            for d in parse_row_spec_to_drawers(sp, n_col, ri):
-                if not any(_norm_key(x) == _norm_key(d) for x in created):
-                    created.append(d)
-    else:
-        n_col, n_drw = max(1, int(num_cols)), max(0, int(num_drawers))
-        n_row = max(1, math.ceil(n_drw / n_col)) if n_drw > 0 else 0
-        for i in range(n_drw):
-            created.append(f"Ngăn {i + 1} (C{i // n_row + 1}-D{i % n_row + 1})")
-    st.session_state.temp_cabinet_map[clean_tu] = created
-    st.session_state.cabinet_grid_cols = max(int(st.session_state.get("cabinet_grid_cols", 2)), n_col)
-    _refresh_layout_df()
-    return True, f"Đã tạo Tủ '{clean_tu}' với {len(created)} ngăn."
-
-
-def add_single_drawer(tu_name, ngan_name, col_idx=1, row_idx=1, col_end=None):
+def add_single_drawer(tu_name, ngan_name, col_idx=1, row_idx=1, col_end=None, row_end=None):
     tu_clean = (tu_name or "").strip()
     if tu_clean not in st.session_state.temp_cabinet_map:
         return False, "Vui lòng chọn Tủ hợp lệ."
     raw_ngan = " ".join((ngan_name or "").strip().split())
     if not raw_ngan or raw_ngan == "Chưa phân ngăn":
         return False, "Tên Ngăn không hợp lệ."
-    c1_p, c2_p, r_p = parse_drawer_span(raw_ngan)
+    c1_p, c2_p, r1_p, r2_p = parse_drawer_box(raw_ngan)
     c1_f = c1_p if c1_p is not None else max(1, int(col_idx))
-    r_f = r_p if r_p is not None else max(1, int(row_idx))
+    r1_f = r1_p if r1_p is not None else max(1, int(row_idx))
     c2_f = max(c1_f, c2_p if c2_p is not None else (int(col_end) if col_end is not None else c1_f))
-    ngan_clean = build_drawer_name(raw_ngan, f"(C{c1_f}-D{r_f})" if c2_f == c1_f else f"(C{c1_f}-{c2_f}-D{r_f})")
+    r2_f = max(r1_f, r2_p if r2_p is not None else (int(row_end) if row_end is not None else r1_f))
+    if c2_f > c1_f and r2_f == r1_f:
+        tag = f"(C{c1_f}-{c2_f}-D{r1_f})"
+    elif c2_f == c1_f and r2_f > r1_f:
+        tag = f"(C{c1_f}-D{r1_f}-{r2_f})"
+    elif c2_f > c1_f and r2_f > r1_f:
+        tag = f"(C{c1_f}-{c2_f}-D{r1_f}-{r2_f})"
+    else:
+        tag = f"(C{c1_f}-D{r1_f})"
+    ngan_clean = build_drawer_name(raw_ngan, tag)
     if any(_norm_key(x) == _norm_key(ngan_clean) for x in st.session_state.temp_cabinet_map[tu_clean]):
         return False, f"Ngăn '{ngan_clean}' đã tồn tại."
     st.session_state.temp_cabinet_map[tu_clean].append(ngan_clean)
@@ -700,14 +762,15 @@ def rename_cabinet(old_tu, new_tu):
     if old_c not in st.session_state.temp_cabinet_map or not new_c or new_c == "Chưa phân tủ":
         return False, "Tên Tủ không hợp lệ."
     st.session_state.temp_cabinet_map = {(new_c if k == old_c else k): v for k, v in st.session_state.temp_cabinet_map.items()}
-    ldf = st.session_state.layout_df
+    ldf = st.session_state.layout_df.copy()
     if not ldf.empty:
         ldf.loc[ldf["Tủ"].astype(str).str.strip().map(_norm_key) == _norm_key(old_c), "Tủ"] = new_c
+        st.session_state.layout_df = ldf
     df = st.session_state.voucher_df.copy()
     if not df.empty:
         df.loc[df["Tủ"].astype(str).str.strip().map(_norm_key) == _norm_key(old_c), "Tủ"] = new_c
         _apply_df_update(df)
-    return True, f"Đã đổi tên Tủ '{old_c}' ➔ '{new_c}'."
+    return True, f"Đã đổi tên Tủ '{old_c}' -> '{new_c}'."
 
 
 def delete_cabinet(tu_name):
@@ -735,16 +798,17 @@ def rename_drawer_prefix(tu_name, old_ngan, new_prefix):
     if not new_c:
         return False, "Tên Ngăn trống."
     st.session_state.temp_cabinet_map[tu_c] = [new_c if x == old_c else x for x in st.session_state.temp_cabinet_map[tu_c]]
-    ldf = st.session_state.layout_df
+    ldf = st.session_state.layout_df.copy()
     if not ldf.empty:
         m = (ldf["Tủ"].map(_norm_key) == _norm_key(tu_c)) & (ldf["Ngăn"].map(_norm_key) == _norm_key(old_c))
         ldf.loc[m, "Ngăn"] = new_c
+        st.session_state.layout_df = ldf
     df = st.session_state.voucher_df.copy()
     if not df.empty:
         m = (df["Tủ"].map(_norm_key) == _norm_key(tu_c)) & (df["Ngăn"].map(_norm_key) == _norm_key(old_c))
         df.loc[m, "Ngăn"] = new_c
         _apply_df_update(df)
-    return True, f"Đã đổi tên Ngăn ➔ '{new_c}'."
+    return True, f"Đã đổi tên Ngăn -> '{new_c}'."
 
 
 def delete_drawer(tu_name, ngan_name):
@@ -771,11 +835,11 @@ def filter_by_columns_duckdb(so_ct_q, loai_ct_q, tu_ngay_q, den_ngay_q, cuon_q):
     where_clauses, params, has_any = [], [], False
     if (so_ct_q or "").strip():
         has_any = True
-        where_clauses.append('LOWER(COALESCE("Số CT", \'\')) LIKE ?')
+        where_clauses.append("""LOWER(COALESCE("Số CT", '')) LIKE ?""")
         params.append(f"%{so_ct_q.strip().lower()}%")
     if loai_ct_q and loai_ct_q != "Tất cả":
         has_any = True
-        where_clauses.append('COALESCE("Loại Chứng từ", \'\') = ?')
+        where_clauses.append("""COALESCE("Loại Chứng từ", '') = ?""")
         params.append(loai_ct_q)
     t_raw, d_raw = (tu_ngay_q or "").strip(), (den_ngay_q or "").strip()
     t_iso = parse_vn_date(t_raw) if t_raw else None
@@ -789,21 +853,26 @@ def filter_by_columns_duckdb(so_ct_q, loai_ct_q, tu_ngay_q, den_ngay_q, cuon_q):
     if t_iso or d_iso:
         has_any = True
         if t_iso and d_iso:
-            where_clauses.append('COALESCE("_iso_date", \'\') <> \'\' AND "_iso_date" >= ? AND "_iso_date" <= ?')
+            where_clauses.append("""COALESCE("_iso_date", '') <> '' AND "_iso_date" >= ? AND "_iso_date" <= ?""")
             params.extend([t_iso, d_iso])
         elif t_iso:
-            where_clauses.append('COALESCE("_iso_date", \'\') <> \'\' AND "_iso_date" >= ?')
+            where_clauses.append("""COALESCE("_iso_date", '') <> '' AND "_iso_date" >= ?""")
             params.append(t_iso)
         else:
-            where_clauses.append('COALESCE("_iso_date", \'\') <> \'\' AND "_iso_date" <= ?')
+            where_clauses.append("""COALESCE("_iso_date", '') <> '' AND "_iso_date" <= ?""")
             params.append(d_iso)
     if cuon_q and cuon_q != "Tất cả":
         has_any = True
-        where_clauses.append('COALESCE("Tên Cuốn chứng từ", \'\') = ?')
+        where_clauses.append("""COALESCE("Tên Cuốn chứng từ", '') = ?""")
         params.append(cuon_q)
     if not has_any:
         return pd.DataFrame(), False, None
-    out = query_sql(f'SELECT * FROM vouchers WHERE {" AND ".join(where_clauses)} ORDER BY "_iso_date" ASC, "Số CT" ASC', params)
+    sql = f"""
+        SELECT * FROM vouchers
+        WHERE {" AND ".join(where_clauses)}
+        ORDER BY "_iso_date" ASC, "Số CT" ASC
+    """
+    out = query_sql(sql, params)
     return out.reset_index(drop=True), True, None
 
 
@@ -863,6 +932,7 @@ def _build_cabinet_payload(cab_name, agg_map, ldf, base_cols_ui):
             "binders": binders,
         })
     return {"name": cab_name, "cols": max_c, "drawers": drawers_payload}
+
 
 def _norm_cab_value(val: str) -> str:
     s = " ".join(str(val or "").strip().split())
@@ -928,7 +998,6 @@ def _apply_moves(moves: list[dict], new_cab: str, new_drawer: str):
                 & ngan_norm.eq(_norm_key(old_drawer))
             )
 
-        # Bỏ qua nếu đích trùng hệt nguồn của chính cuốn này
         if old_cab != UNASSIGNED_CAB_TITLE and (_norm_key(old_cab), _norm_key(old_drawer)) == (target_tu_k, target_ngan_k):
             continue
         changed_mask |= source_mask
@@ -940,7 +1009,10 @@ def _apply_moves(moves: list[dict], new_cab: str, new_drawer: str):
         st.session_state.selected_map_binder = None
         st.session_state.selected_map_cabinet = None
         st.session_state.selected_map_drawer = None
+        if st.session_state.get("table_view_mode") == "binder":
+            st.session_state.table_view_mode = "none"
         st.rerun()
+
 
 def render_visual_map(
     active_cab: str | None = None,
@@ -1023,12 +1095,22 @@ def render_visual_map(
     st.session_state["_cabinet_map_last_event"] = event["eventId"]
     action = event.get("action")
     if action == "clear_select":
-        st.session_state.selected_map_binder = st.session_state.selected_map_cabinet = st.session_state.selected_map_drawer = None
+        st.session_state.selected_map_binder = None
+        st.session_state.selected_map_cabinet = None
+        st.session_state.selected_map_drawer = None
+        if st.session_state.get("table_view_mode") == "binder":
+            st.session_state.table_view_mode = "none"
         st.rerun()
     elif action == "select":
         st.session_state.selected_map_binder = event.get("binder")
         st.session_state.selected_map_cabinet = event.get("cabinet")
         st.session_state.selected_map_drawer = event.get("drawer")
+        # Xả kết quả TRA CỨU trước đó để chuyển sang xem chi tiết cuốn
+        st.session_state.search_executed = False
+        st.session_state.search_has_filter = False
+        st.session_state.search_date_err = None
+        st.session_state.search_result_df = pd.DataFrame(columns=STANDARD_COLS + ["_iso_date"])
+        st.session_state.table_view_mode = "binder"
         st.rerun()
     elif action == "move":
         _apply_moves(
@@ -1170,8 +1252,8 @@ tab_search, tab_binders = st.tabs(["🔍 Tra cứu & Mô phỏng vị trí", "�
 with tab_search:
     st.subheader("Nhập / chọn thông tin lọc theo từng cột")
     if not cur_df.empty:
-        loai_options = ["Tất cả"] + query_sql('SELECT DISTINCT TRIM("Loại Chứng từ") AS v FROM vouchers WHERE TRIM(COALESCE("Loại Chứng từ", \'\')) <> \'\' ORDER BY 1')["v"].tolist()
-        cuon_options = ["Tất cả"] + query_sql('SELECT DISTINCT TRIM("Tên Cuốn chứng từ") AS v FROM vouchers WHERE TRIM(COALESCE("Tên Cuốn chứng từ", \'\')) <> \'\' ORDER BY 1')["v"].tolist()
+        loai_options = ["Tất cả"] + query_sql("""SELECT DISTINCT TRIM("Loại Chứng từ") AS v FROM vouchers WHERE TRIM(COALESCE("Loại Chứng từ", '')) <> '' ORDER BY 1""")["v"].tolist()
+        cuon_options = ["Tất cả"] + query_sql("""SELECT DISTINCT TRIM("Tên Cuốn chứng từ") AS v FROM vouchers WHERE TRIM(COALESCE("Tên Cuốn chứng từ", '')) <> '' ORDER BY 1""")["v"].tolist()
     else:
         loai_options = cuon_options = ["Tất cả"]
 
@@ -1196,14 +1278,17 @@ with tab_search:
 
     if search_clicked:
         result_df, has_filter, date_err = filter_by_columns_duckdb(f_so_ct, f_loai_ct, f_tu_ngay, f_den_ngay, f_cuon)
+        has_hits_now = bool(has_filter and not date_err and not result_df.empty)
         st.session_state.update({
             "search_result_df": result_df,
             "search_has_filter": has_filter,
             "search_date_err": date_err,
             "search_executed": True,
+            # Xả cuốn đã chọn trước đó để không lẫn với bảng TRA CỨU
             "selected_map_binder": None,
             "selected_map_cabinet": None,
             "selected_map_drawer": None,
+            "table_view_mode": "search" if has_hits_now else "none",
         })
 
     hit_df = st.session_state.get("search_result_df", pd.DataFrame(columns=STANDARD_COLS + ["_iso_date"]))
@@ -1219,32 +1304,52 @@ with tab_search:
     elif search_exec and has_filter and hit_df.empty:
         st.warning("Không tìm thấy chứng từ nào khớp điều kiện lọc.")
 
+    table_mode = st.session_state.get("table_view_mode", "none")
+    selected_binder = st.session_state.get("selected_map_binder")
+
     if show_all or show_unassigned_binders or show_specific_cab or has_valid_hits:
         st.subheader("🗺️ Sơ đồ lưu trữ")
-        matched_binders = set(hit_df["Tên Cuốn chứng từ"].fillna("").astype(str).str.strip().replace("", "(Chưa đặt tên cuốn)").unique().tolist()) if has_valid_hits else None
+        matched_binders = (
+            set(
+                hit_df["Tên Cuốn chứng từ"]
+                .fillna("")
+                .astype(str)
+                .str.strip()
+                .replace("", "(Chưa đặt tên cuốn)")
+                .unique()
+                .tolist()
+            )
+            if (table_mode == "search" and has_valid_hits)
+            else None
+        )
         render_visual_map(
             highlight_binders=matched_binders,
             show_unassigned_cabinet=show_unassigned_binders,
             show_assigned_cabinets=(show_all or show_specific_cab or has_valid_hits),
             selected_cabinets=(selected_cabs if show_specific_cab else None),
         )
-        selected_binder = st.session_state.get("selected_map_binder")
-        if selected_binder:
-            source_df = hit_df if has_valid_hits else cur_df
-            detail = source_df.copy()
+
+        if table_mode == "binder" and selected_binder:
+            detail = cur_df.copy()
             detail["_b"] = detail["Tên Cuốn chứng từ"].fillna("").astype(str).str.strip().replace("", "(Chưa đặt tên cuốn)")
-            detail["_t"] = detail["Tủ"].fillna("").astype(str).str.strip().replace("", "Chưa phân tủ")
-            detail["_n"] = detail["Ngăn"].fillna("").astype(str).str.strip().replace("", "Chưa phân ngăn")
-            sel_c, sel_d = str(st.session_state.get("selected_map_cabinet")), str(st.session_state.get("selected_map_drawer"))
+            detail["_t"] = detail["Tủ"].map(_norm_cab_value).map(_norm_key)
+            detail["_n"] = detail["Ngăn"].map(_norm_drawer_value).map(_norm_key)
+            sel_c = str(st.session_state.get("selected_map_cabinet") or "")
+            sel_d = _norm_key(_norm_drawer_value(str(st.session_state.get("selected_map_drawer") or "")))
             detail = detail[
                 (detail["_b"] == selected_binder)
-                & (((detail["_t"] == "Chưa phân tủ") | (detail["_n"] == "Chưa phân ngăn")) if sel_c == UNASSIGNED_CAB_TITLE else ((detail["_t"] == sel_c) & (detail["_n"] == sel_d)))
+                & (
+                    ((detail["_t"] == _norm_key("Chưa phân tủ")) | (detail["_n"] == _norm_key("Chưa phân ngăn")))
+                    if sel_c == UNASSIGNED_CAB_TITLE
+                    else ((detail["_t"] == _norm_key(_norm_cab_value(sel_c))) & (detail["_n"] == sel_d))
+                )
             ]
             st.divider()
             st.subheader(f"📋 Chứng từ trong cuốn: {selected_binder}")
             st.dataframe(detail[STANDARD_COLS], use_container_width=True, hide_index=True)
 
-    if has_valid_hits:
+    if table_mode == "search" and has_valid_hits:
+        st.divider()
         st.success(f"Tìm thấy **{len(hit_df):,}** dòng thuộc **{hit_df['Số CT'].nunique():,}** Số CT.")
         st.dataframe(hit_df[STANDARD_COLS], use_container_width=True, hide_index=True)
 
@@ -1252,7 +1357,7 @@ with tab_binders:
     if cur_df.empty:
         st.info("Upload file dữ liệu để đặt tên cuốn, tạo Tủ – Ngăn và gán vị trí.")
     else:
-        blank_count = int(query_sql('SELECT COUNT(*) AS c FROM vouchers WHERE TRIM(COALESCE("Tên Cuốn chứng từ", \'\')) = \'\'').loc[0, "c"])
+        blank_count = int(query_sql("""SELECT COUNT(*) AS c FROM vouchers WHERE TRIM(COALESCE("Tên Cuốn chứng từ", '')) = ''""").loc[0, "c"])
         st.subheader("1. Tự động đặt tên cuốn")
         n_col1, n_col2 = st.columns([2, 1.5])
         with n_col1:
@@ -1261,11 +1366,36 @@ with tab_binders:
             st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
             if st.button("🏷️ Tự động đặt tên cuốn (chỉ dòng trống)", type="primary", disabled=(blank_count == 0)):
                 if name_mode == "Theo tháng (MM/YYYY)":
-                    sql_gen = 'SELECT v.*, CASE WHEN TRIM(COALESCE(v."Tên Cuốn chứng từ", \'\')) <> \'\' THEN TRIM(v."Tên Cuốn chứng từ") ELSE \'Cuốn \' || TRIM(COALESCE(v."Loại Chứng từ", \'\')) || \' (\' || COALESCE(NULLIF(SUBSTR(v."_iso_date", 6, 2) || \'/\' || SUBSTR(v."_iso_date", 1, 4), \'/\'), \'Không rõ kỳ\') || \')\' END AS new_binder_name FROM vouchers v'
+                    sql_gen = """
+                        SELECT v.*,
+                               CASE WHEN TRIM(COALESCE(v."Tên Cuốn chứng từ", '')) <> '' THEN TRIM(v."Tên Cuốn chứng từ")
+                                    ELSE 'Cuốn ' || TRIM(COALESCE(v."Loại Chứng từ", '')) || ' (' || COALESCE(NULLIF(SUBSTR(v."_iso_date", 6, 2) || '/' || SUBSTR(v."_iso_date", 1, 4), '/'), 'Không rõ kỳ') || ')'
+                               END AS new_binder_name
+                        FROM vouchers v
+                    """
                 elif name_mode == "Theo ngày (DD/MM/YYYY)":
-                    sql_gen = 'SELECT v.*, CASE WHEN TRIM(COALESCE(v."Tên Cuốn chứng từ", \'\')) <> \'\' THEN TRIM(v."Tên Cuốn chứng từ") ELSE \'Cuốn \' || TRIM(COALESCE(v."Loại Chứng từ", \'\')) || \' (\' || COALESCE(NULLIF(SUBSTR(v."_iso_date", 9, 2) || \'/\' || SUBSTR(v."_iso_date", 6, 2) || \'/\' || SUBSTR(v."_iso_date", 1, 4), \'//\'), \'Không rõ ngày\') || \')\' END AS new_binder_name FROM vouchers v'
+                    sql_gen = """
+                        SELECT v.*,
+                               CASE WHEN TRIM(COALESCE(v."Tên Cuốn chứng từ", '')) <> '' THEN TRIM(v."Tên Cuốn chứng từ")
+                                    ELSE 'Cuốn ' || TRIM(COALESCE(v."Loại Chứng từ", '')) || ' (' || COALESCE(NULLIF(SUBSTR(v."_iso_date", 9, 2) || '/' || SUBSTR(v."_iso_date", 6, 2) || '/' || SUBSTR(v."_iso_date", 1, 4), '//'), 'Không rõ ngày') || ')'
+                               END AS new_binder_name
+                        FROM vouchers v
+                    """
                 else:
-                    sql_gen = 'WITH bounds AS (SELECT TRIM(COALESCE("Loại Chứng từ", \'\')) AS loai_key, MIN(NULLIF(COALESCE("_iso_date", \'\'), \'\')) AS min_iso, MAX(NULLIF(COALESCE("_iso_date", \'\'), \'\')) AS max_iso FROM vouchers GROUP BY 1) SELECT v.*, CASE WHEN TRIM(COALESCE(v."Tên Cuốn chứng từ", \'\')) <> \'\' THEN TRIM(v."Tên Cuốn chứng từ") ELSE \'Cuốn \' || TRIM(COALESCE(v."Loại Chứng từ", \'\')) || \' (\' || COALESCE(SUBSTR(b.min_iso, 9, 2) || \'/\' || SUBSTR(b.min_iso, 6, 2) || \'/\' || SUBSTR(b.min_iso, 1, 4), \'\') || \' - \' || COALESCE(SUBSTR(b.max_iso, 9, 2) || \'/\' || SUBSTR(b.max_iso, 6, 2) || \'/\' || SUBSTR(b.max_iso, 1, 4), \'\') || \')\' END AS new_binder_name FROM vouchers v LEFT JOIN bounds b ON TRIM(COALESCE(v."Loại Chứng từ", \'\')) = b.loai_key'
+                    sql_gen = """
+                        WITH bounds AS (
+                            SELECT TRIM(COALESCE("Loại Chứng từ", '')) AS loai_key,
+                                   MIN(NULLIF(COALESCE("_iso_date", ''), '')) AS min_iso,
+                                   MAX(NULLIF(COALESCE("_iso_date", ''), '')) AS max_iso
+                            FROM vouchers GROUP BY 1
+                        )
+                        SELECT v.*,
+                               CASE WHEN TRIM(COALESCE(v."Tên Cuốn chứng từ", '')) <> '' THEN TRIM(v."Tên Cuốn chứng từ")
+                                    ELSE 'Cuốn ' || TRIM(COALESCE(v."Loại Chứng từ", '')) || ' (' || COALESCE(SUBSTR(b.min_iso, 9, 2) || '/' || SUBSTR(b.min_iso, 6, 2) || '/' || SUBSTR(b.min_iso, 1, 4), '') || ' - ' || COALESCE(SUBSTR(b.max_iso, 9, 2) || '/' || SUBSTR(b.max_iso, 6, 2) || '/' || SUBSTR(b.max_iso, 1, 4), '') || ')'
+                               END AS new_binder_name
+                        FROM vouchers v
+                        LEFT JOIN bounds b ON TRIM(COALESCE(v."Loại Chứng từ", '')) = b.loai_key
+                    """
                 df_b = query_sql(sql_gen)
                 df_b["Tên Cuốn chứng từ"] = df_b["new_binder_name"]
                 _apply_df_update(df_b.drop(columns=["new_binder_name"]))
@@ -1346,7 +1476,7 @@ with tab_binders:
             if ac4.button("➕ Thêm", disabled=not temp_cabs, use_container_width=True):
                 ok, msg = add_single_drawer(selected_cab, add_d, add_c, add_r); (st.success if ok else st.error)(msg); st.rerun()
             selected_drw = st.selectbox("Chọn Ngăn:", options=drws_cab or ["(Trống)"], key=f"pick_d_{selected_cab}")
-            cur_pre, cur_tag = split_drawer_name(selected_drw if drws_cab else "")
+            cur_pre, _ = split_drawer_name(selected_drw if drws_cab else "")
             rn_v = st.text_input("Tên ngăn (trước tọa độ):", value=cur_pre, key=f"rn_d_{selected_cab}_{selected_drw}")
             d1, d2 = st.columns(2)
             if d1.button("Đổi tên Ngăn", disabled=not drws_cab, use_container_width=True):
@@ -1356,7 +1486,7 @@ with tab_binders:
 
         st.divider()
         st.subheader("3. Gán Tủ – Ngăn hàng loạt")
-        cuon_summary = query_sql('SELECT TRIM("Tên Cuốn chứng từ") AS "Tên Cuốn chứng từ", COUNT(DISTINCT "Số CT") AS so_ct_n FROM vouchers WHERE TRIM(COALESCE("Tên Cuốn chứng từ", \'\')) <> \'\' GROUP BY 1 ORDER BY 1')
+        cuon_summary = query_sql("""SELECT TRIM("Tên Cuốn chứng từ") AS "Tên Cuốn chứng từ", COUNT(DISTINCT "Số CT") AS so_ct_n FROM vouchers WHERE TRIM(COALESCE("Tên Cuốn chứng từ", '')) <> '' GROUP BY 1 ORDER BY 1""")
         if not cuon_summary.empty and temp_cabs:
             pl, pr = st.columns([1.4, 1.0], border=True)
             selected_names = []
@@ -1370,7 +1500,28 @@ with tab_binders:
                 sd = st.selectbox("Ngăn đích:", options=sd_list or ["(Trống)"], key=f"bulk_drw_{sc}")
                 if st.button("✅ Gán hàng loạt", type="primary", use_container_width=True, disabled=(not selected_names or not sd_list)):
                     con = get_db_conn()
-                    con.register("_sb", pd.DataFrame({"c": selected_names}))
-                    upd = con.execute('SELECT v."STT", v."Số CT", v."Ngày CT", v."Loại Chứng từ", v."Bộ phận", v."Tên Cuốn chứng từ", CASE WHEN sb.c IS NOT NULL THEN ? ELSE v."Tủ" END AS "Tủ", CASE WHEN sb.c IS NOT NULL THEN ? ELSE v."Ngăn" END AS "Ngăn", v."_iso_date" FROM vouchers v LEFT JOIN _sb sb ON TRIM(COALESCE(v."Tên Cuốn chứng từ", \'\')) = sb.c', [sc, sd]).df()
-                    con.unregister("_sb")
-                    _apply_df_update(upd); st.rerun()
+                    with _DB_LOCK:
+                        cur = con.cursor()
+                        try:
+                            cur.register("_sb", pd.DataFrame({"c": sorted(set(selected_names))}))
+                            upd = cur.execute(
+                                """
+                                SELECT v."STT", v."Số CT", v."Ngày CT", v."Loại Chứng từ", v."Bộ phận", v."Tên Cuốn chứng từ",
+                                       CASE WHEN sb.c IS NOT NULL THEN ? ELSE v."Tủ" END AS "Tủ",
+                                       CASE WHEN sb.c IS NOT NULL THEN ? ELSE v."Ngăn" END AS "Ngăn",
+                                       v."_iso_date"
+                                FROM vouchers v
+                                LEFT JOIN _sb sb ON TRIM(COALESCE(v."Tên Cuốn chứng từ", '')) = sb.c
+                                """,
+                                [sc, sd],
+                            ).df()
+                            cur.unregister("_sb")
+                        finally:
+                            cur.close()
+                    _apply_df_update(upd)
+                    st.session_state.selected_map_binder = None
+                    st.session_state.selected_map_cabinet = None
+                    st.session_state.selected_map_drawer = None
+                    if st.session_state.get("table_view_mode") == "binder":
+                        st.session_state.table_view_mode = "none"
+                    st.rerun()
