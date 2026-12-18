@@ -33,6 +33,7 @@ UNASSIGNED_CAB_TITLE = "CHƯA PHÂN TỦ, NGĂN"
 
 
 def parse_drawer_box(drawer_label: str) -> tuple[int | None, int | None, int | None, int | None]:
+    """Trả về (c_start, c_end, d_start, d_end) hỗ trợ cả gộp ngang (C1-6-D1) và gộp dọc (C1-D1-4)."""
     s = str(drawer_label or "").strip()
     m = ROW_SPAN_PATTERN.search(s)
     if m:
@@ -255,13 +256,13 @@ def parse_row_spec_to_drawers(spec_text: str, num_cols: int, row_idx: int) -> li
         cnt = int(parts[0])
         if cnt <= 0:
             return []
-        base_w = max(1, n_col // cnt)
-        rem = max(0, n_col - base_w * cnt)
+        base_h = max(1, n_col // cnt)
+        rem = max(0, n_col - base_h * cnt)
         out: list[str] = []
         cur_c = 1
         for i in range(cnt):
-            w = base_w + (1 if i < rem else 0)
-            c_end = min(n_col, cur_c + w - 1)
+            h = base_h + (1 if i < rem else 0)
+            c_end = min(n_col, cur_c + h - 1)
             tag = f"(C{cur_c}-D{row_idx})" if cur_c == c_end else f"(C{cur_c}-{c_end}-D{row_idx})"
             out.append(f"Ngăn D{row_idx}.{i + 1} {tag}")
             cur_c = c_end + 1
@@ -383,7 +384,7 @@ def restore_cabinet_map_from_layout_and_db(layout_raw: pd.DataFrame | None = Non
                 ngan_list = st.session_state.temp_cabinet_map[matched_tu]
                 if not any(_norm_key(x) == _norm_key(ngan) for x in ngan_list):
                     ngan_list.append(ngan)
-    pairs_df = query_sql("SELECT DISTINCT TRIM(\"Tủ\") AS tu, TRIM(\"Ngăn\") AS ngan FROM vouchers WHERE TRIM(COALESCE(\"Tủ\", '')) <> '' AND TRIM(\"Tủ\") <> 'Chưa phân tủ' ORDER BY tu, ngan")
+    pairs_df = query_sql('SELECT DISTINCT TRIM("Tủ") AS tu, TRIM("Ngăn") AS ngan FROM vouchers WHERE TRIM(COALESCE("Tủ", \'\')) <> \'\' AND TRIM("Tủ") <> \'Chưa phân tủ\' ORDER BY tu, ngan')
     for _, r in pairs_df.iterrows():
         tu = str(r["tu"] or "").strip()
         ngan = str(r["ngan"] or "").strip()
@@ -698,7 +699,7 @@ def rename_cabinet(old_tu, new_tu):
     old_c, new_c = (old_tu or "").strip(), " ".join((new_tu or "").strip().split())
     if old_c not in st.session_state.temp_cabinet_map or not new_c or new_c == "Chưa phân tủ":
         return False, "Tên Tủ không hợp lệ."
-    st.session_state.temp_cabinet_map = { (new_c if k == old_c else k): v for k, v in st.session_state.temp_cabinet_map.items() }
+    st.session_state.temp_cabinet_map = {(new_c if k == old_c else k): v for k, v in st.session_state.temp_cabinet_map.items()}
     ldf = st.session_state.layout_df
     if not ldf.empty:
         ldf.loc[ldf["Tủ"].astype(str).str.strip().map(_norm_key) == _norm_key(old_c), "Tủ"] = new_c
@@ -831,7 +832,14 @@ def _build_cabinet_payload(cab_name, agg_map, ldf, base_cols_ui):
     exp_r = [parse_drawer_box(dn)[3] or rv for dn, (_, _, rv) in zip(ordered_drws, resolved) if (parse_drawer_box(dn)[3] or rv) is not None]
     unplaced = sum(1 for c1, _, r in resolved if c1 is None or r is None)
     max_r = max([max(1, math.ceil(unplaced / max_c)) if unplaced > 0 else 1] + exp_r)
-    occupied = {(cc, rr) for dn, (c1v, c2v, rv) in zip(ordered_drws, resolved) for rs, re in [(parse_drawer_box(dn)[2] or rv, parse_drawer_box(dn)[3] or parse_drawer_box(dn)[2] or rv)] if c1v is not None and c2v is not None and rs is not None for cc in range(c1v, min(max_c, c2v) + 1) for rr in range(rs, min(max_r, re) + 1)}
+    occupied = {
+        (cc, rr)
+        for dn, (c1v, c2v, rv) in zip(ordered_drws, resolved)
+        for rs, re_row in [(parse_drawer_box(dn)[2] or rv, parse_drawer_box(dn)[3] or parse_drawer_box(dn)[2] or rv)]
+        if c1v is not None and c2v is not None and rs is not None
+        for cc in range(c1v, min(max_c, c2v) + 1)
+        for rr in range(rs, min(max_r, re_row) + 1)
+    }
     free_iter = iter([(ci, ri) for ri in range(1, max_r + 1) for ci in range(1, max_c + 1) if (ci, ri) not in occupied])
     drawers_payload = []
     for drw_name, (c1_e, c2_e, r_e) in zip(ordered_drws, resolved):
@@ -842,11 +850,18 @@ def _build_cabinet_payload(cab_name, agg_map, ldf, base_cols_ui):
             c1_pos, c2_pos, r_pos, r2_pos = min(max_c, c1_e), min(max_c, max(c1_e, c2_e)), r1_eff, max(r1_eff, r2_eff)
         else:
             c1_pos, r_pos = next(free_iter, (1, 1))
-            c2_pos = r2_pos = 1 if False else c1_pos
-            r2_pos = r_pos
+            c2_pos = r2_pos = c1_pos
         drw_sub = cab_sub[cab_sub["ngan"] == drw_name] if not cab_sub.empty else pd.DataFrame()
         binders = [{"name": str(br["binder_show"]), "hit": False} for _, br in drw_sub.iterrows()] if not drw_sub.empty else []
-        drawers_payload.append({"name": drw_name, "label": split_drawer_name(drw_name)[0] or drw_name, "colStart": c1_pos, "colEnd": c2_pos, "row": r_pos, "rowEnd": r2_pos, "binders": binders})
+        drawers_payload.append({
+            "name": drw_name,
+            "label": split_drawer_name(drw_name)[0] or drw_name,
+            "colStart": c1_pos,
+            "colEnd": c2_pos,
+            "row": r_pos,
+            "rowEnd": r2_pos,
+            "binders": binders,
+        })
     return {"name": cab_name, "cols": max_c, "drawers": drawers_payload}
 
 
@@ -866,7 +881,10 @@ def _apply_moves(moves: list[dict], new_cab: str, new_drawer: str):
         old_drawer = str(m.get("fromDrawer", ""))
         if not b_name or (old_cab, old_drawer) == (new_cab, new_drawer):
             continue
-        mask = b_col.eq(b_name) & ((tu_col == "Chưa phân tủ") | (ngan_col == "Chưa phân ngăn")) if old_cab == UNASSIGNED_CAB_TITLE else b_col.eq(b_name) & tu_col.eq(old_cab) & ngan_col.eq(old_drawer)
+        if old_cab == UNASSIGNED_CAB_TITLE:
+            mask = b_col.eq(b_name) & ((tu_col == "Chưa phân tủ") | (ngan_col == "Chưa phân ngăn"))
+        else:
+            mask = b_col.eq(b_name) & tu_col.eq(old_cab) & ngan_col.eq(old_drawer)
         if mask.any():
             df_now.loc[mask, ["Tủ", "Ngăn"]] = [target_tu, target_ngan]
             changed = True
@@ -883,7 +901,7 @@ def render_visual_map(
     highlight_binders: set[str] | None = None,
     show_unassigned_cabinet: bool = False,
     show_assigned_cabinets: bool = True,
-    specific_cabinet: str | None = None,
+    selected_cabinets: list[str] | None = None,
     num_cols_grid: int | None = None,
 ):
     agg_map = query_sql(
@@ -899,10 +917,15 @@ def render_visual_map(
     cabinets_payload = []
 
     if show_assigned_cabinets:
-        cabs = sorted((set(agg_map["tu"].unique().tolist()) if not agg_map.empty else set()) | set(get_temp_cabinets()) | (set(ldf["Tủ"].dropna().astype(str).tolist()) if not ldf.empty else set()))
+        cabs = sorted(
+            (set(agg_map["tu"].unique().tolist()) if not agg_map.empty else set())
+            | set(get_temp_cabinets())
+            | (set(ldf["Tủ"].dropna().astype(str).tolist()) if not ldf.empty else set())
+        )
         cabs = [c for c in cabs if c != "Chưa phân tủ"]
-        if specific_cabinet and specific_cabinet != "Tất cả":
-            cabs = [c for c in cabs if c == specific_cabinet]
+        if selected_cabinets is not None:
+            sel_set = set(selected_cabinets)
+            cabs = [c for c in cabs if c in sel_set]
         elif active_cab:
             cabs = [c for c in cabs if c == active_cab]
         for cab_name in cabs:
@@ -922,7 +945,10 @@ def render_visual_map(
                     "name": "Chưa phân ngăn",
                     "label": "Các cuốn chưa có tủ, ngăn",
                     "colStart": 1, "colEnd": 1, "row": 1, "rowEnd": 1,
-                    "binders": [{"name": str(bn), "hit": bool(highlight_binders and bn in highlight_binders)} for bn in sorted(un_sub["binder_show"].unique().tolist())],
+                    "binders": [
+                        {"name": str(bn), "hit": bool(highlight_binders and bn in highlight_binders)}
+                        for bn in sorted(un_sub["binder_show"].unique().tolist())
+                    ],
                 }],
             })
 
@@ -930,10 +956,20 @@ def render_visual_map(
         st.info("Chưa có dữ liệu vị trí Tủ – Ngăn để mô phỏng.")
         return
 
-    map_component = st.components.v1.declare_component("cabinet_map_interactive", path=os.path.join(os.path.dirname(__file__), "cabinet_map_component"))
+    map_component = st.components.v1.declare_component(
+        "cabinet_map_interactive",
+        path=os.path.join(os.path.dirname(__file__), "cabinet_map_component"),
+    )
     event = map_component(
-        data={"cabinets": cabinets_payload, "selected": {"binder": st.session_state.get("selected_map_binder"), "cabinet": st.session_state.get("selected_map_cabinet"), "drawer": st.session_state.get("selected_map_drawer")}},
-        key="cabinet_map_interactive_v3",
+        data={
+            "cabinets": cabinets_payload,
+            "selected": {
+                "binder": st.session_state.get("selected_map_binder"),
+                "cabinet": st.session_state.get("selected_map_cabinet"),
+                "drawer": st.session_state.get("selected_map_drawer"),
+            },
+        },
+        key="cabinet_map_interactive_v4",
         default=None,
     )
     if not isinstance(event, dict) or not event.get("eventId") or st.session_state.get("_cabinet_map_last_event") == event["eventId"]:
@@ -944,12 +980,22 @@ def render_visual_map(
         st.session_state.selected_map_binder = st.session_state.selected_map_cabinet = st.session_state.selected_map_drawer = None
         st.rerun()
     elif action == "select":
-        st.session_state.selected_map_binder, st.session_state.selected_map_cabinet, st.session_state.selected_map_drawer = event.get("binder"), event.get("cabinet"), event.get("drawer")
+        st.session_state.selected_map_binder = event.get("binder")
+        st.session_state.selected_map_cabinet = event.get("cabinet")
+        st.session_state.selected_map_drawer = event.get("drawer")
         st.rerun()
     elif action == "move":
-        _apply_moves([{"binder": event.get("binder"), "fromCabinet": event.get("fromCabinet"), "fromDrawer": event.get("fromDrawer")}], str(event.get("toCabinet", "")), str(event.get("toDrawer", "")))
+        _apply_moves(
+            [{"binder": event.get("binder"), "fromCabinet": event.get("fromCabinet"), "fromDrawer": event.get("fromDrawer")}],
+            str(event.get("toCabinet", "")),
+            str(event.get("toDrawer", "")),
+        )
     elif action == "move_batch":
-        _apply_moves(event.get("items") or [], str(event.get("toCabinet", "")), str(event.get("toDrawer", "")))
+        _apply_moves(
+            event.get("items") or [],
+            str(event.get("toCabinet", "")),
+            str(event.get("toDrawer", "")),
+        )
 
 
 # ==========================================
@@ -968,7 +1014,13 @@ mode_col, dl_tmpl_col = st.columns([2.6, 1.4])
 with mode_col:
     source_mode = st.radio("Nguồn dữ liệu làm việc:", ["Google Sheets", "File Excel trên PC"], horizontal=True, key="data_source_mode")
 with dl_tmpl_col:
-    st.download_button("📄 Tải file Excel mẫu (.xlsx)", data=make_template_excel(), file_name="MAU_CHUNG_TU_TU_NGAN.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", use_container_width=True)
+    st.download_button(
+        "📄 Tải file Excel mẫu (.xlsx)",
+        data=make_template_excel(),
+        file_name="MAU_CHUNG_TU_TU_NGAN.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        use_container_width=True,
+    )
 
 cur_df = st.session_state.voucher_df
 
@@ -1058,7 +1110,14 @@ else:
                 st.rerun()
     with exp_col:
         out_name = f"CAP_NHAT_{st.session_state.source_filename}" if st.session_state.source_filename else f"CHUNG_TU_{date.today().strftime('%Y%m%d')}.xlsx"
-        st.download_button("💾 Tải file về lưu PC (.xlsx)", data=export_data_excel(cur_df, st.session_state.layout_df, st.session_state.temp_cabinet_map, int(st.session_state.get("cabinet_grid_cols", 2))), file_name=out_name, mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", type="primary", use_container_width=True)
+        st.download_button(
+            "💾 Tải file về lưu PC (.xlsx)",
+            data=export_data_excel(cur_df, st.session_state.layout_df, st.session_state.temp_cabinet_map, int(st.session_state.get("cabinet_grid_cols", 2))),
+            file_name=out_name,
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            type="primary",
+            use_container_width=True,
+        )
 
 tab_search, tab_binders = st.tabs(["🔍 Tra cứu & Mô phỏng vị trí", "📘 Đặt tên cuốn, Tạo Tủ – Ngăn & Gán vị trí"])
 
@@ -1077,7 +1136,7 @@ with tab_search:
     with f3_to: f_den_ngay = st.text_input("Đến ngày", placeholder="31/01/2026", key="search_den_ngay")
     with f4: f_cuon = st.selectbox("Tên Cuốn chứng từ", cuon_options, key="search_cuon")
 
-    cab_choices = ["Tất cả"] + sorted((set(get_temp_cabinets()) | (set(st.session_state.layout_df["Tủ"].dropna().astype(str).tolist()) if not st.session_state.layout_df.empty else set())) - {"Chưa phân tủ"})
+    cab_choices = sorted((set(get_temp_cabinets()) | (set(st.session_state.layout_df["Tủ"].dropna().astype(str).tolist()) if not st.session_state.layout_df.empty else set())) - {"Chưa phân tủ"})
 
     o1, o2, o3, o4 = st.columns([0.9, 1.2, 1.0, 1.3])
     with o1: show_all = st.checkbox("Hiện toàn bộ sơ đồ", value=True, key="show_all_map")
@@ -1085,13 +1144,21 @@ with tab_search:
     with o3: show_specific_cab = st.checkbox("Hiện tủ chỉ định", value=False, key="show_specific_cab")
     with o4: search_clicked = st.button("🔍 TRA CỨU", type="primary", use_container_width=True, key="btn_run_search")
 
-    specific_cab_name = "Tất cả"
+    selected_cabs = None
     if show_specific_cab:
-        specific_cab_name = st.selectbox("Chọn tủ chỉ định:", options=cab_choices, key="specific_cab_pick")
+        selected_cabs = st.multiselect("Chọn 1 hoặc nhiều tủ chỉ định:", options=cab_choices, default=cab_choices[:1], key="specific_cab_picks")
 
     if search_clicked:
         result_df, has_filter, date_err = filter_by_columns_duckdb(f_so_ct, f_loai_ct, f_tu_ngay, f_den_ngay, f_cuon)
-        st.session_state.update({"search_result_df": result_df, "search_has_filter": has_filter, "search_date_err": date_err, "search_executed": True, "selected_map_binder": None, "selected_map_cabinet": None, "selected_map_drawer": None})
+        st.session_state.update({
+            "search_result_df": result_df,
+            "search_has_filter": has_filter,
+            "search_date_err": date_err,
+            "search_executed": True,
+            "selected_map_binder": None,
+            "selected_map_cabinet": None,
+            "selected_map_drawer": None,
+        })
 
     hit_df = st.session_state.get("search_result_df", pd.DataFrame(columns=STANDARD_COLS + ["_iso_date"]))
     date_err = st.session_state.get("search_date_err")
@@ -1113,7 +1180,7 @@ with tab_search:
             highlight_binders=matched_binders,
             show_unassigned_cabinet=show_unassigned_binders,
             show_assigned_cabinets=(show_all or show_specific_cab or has_valid_hits),
-            specific_cabinet=(specific_cab_name if show_specific_cab else None),
+            selected_cabinets=(selected_cabs if show_specific_cab else None),
         )
         selected_binder = st.session_state.get("selected_map_binder")
         if selected_binder:
@@ -1123,7 +1190,10 @@ with tab_search:
             detail["_t"] = detail["Tủ"].fillna("").astype(str).str.strip().replace("", "Chưa phân tủ")
             detail["_n"] = detail["Ngăn"].fillna("").astype(str).str.strip().replace("", "Chưa phân ngăn")
             sel_c, sel_d = str(st.session_state.get("selected_map_cabinet")), str(st.session_state.get("selected_map_drawer"))
-            detail = detail[(detail["_b"] == selected_binder) & (((detail["_t"] == "Chưa phân tủ") | (detail["_n"] == "Chưa phân ngăn")) if sel_c == UNASSIGNED_CAB_TITLE else ((detail["_t"] == sel_c) & (detail["_n"] == sel_d)))]
+            detail = detail[
+                (detail["_b"] == selected_binder)
+                & (((detail["_t"] == "Chưa phân tủ") | (detail["_n"] == "Chưa phân ngăn")) if sel_c == UNASSIGNED_CAB_TITLE else ((detail["_t"] == sel_c) & (detail["_n"] == sel_d)))
+            ]
             st.divider()
             st.subheader(f"📋 Chứng từ trong cuốn: {selected_binder}")
             st.dataframe(detail[STANDARD_COLS], use_container_width=True, hide_index=True)
