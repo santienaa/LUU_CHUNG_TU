@@ -969,7 +969,7 @@ def render_visual_map(
                 "drawer": st.session_state.get("selected_map_drawer"),
             },
         },
-        key="cabinet_map_interactive_v4",
+        key="cabinet_map_interactive_v5",
         default=None,
     )
     if not isinstance(event, dict) or not event.get("eventId") or st.session_state.get("_cabinet_map_last_event") == event["eventId"]:
