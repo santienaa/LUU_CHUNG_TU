@@ -760,8 +760,6 @@ def save_to_google_sheet(
     return sh.title
 
 
-
-
 def normalize_uploaded_df(raw_df: pd.DataFrame) -> pd.DataFrame:
     df = raw_df.copy()
     df.columns = [str(c).strip() for c in df.columns]
@@ -799,6 +797,7 @@ def _refresh_layout_df():
         st.session_state.temp_cabinet_map,
         default_cols=int(st.session_state.get("cabinet_grid_cols", 2)),
     )
+
 
 def _init_grid_builder_state(n_rows: int = 6, n_cols: int = 5):
     """Khởi tạo ma trận ô kiểu bảng Word: mỗi ô (r, c) thuộc về 1 vùng (group_id) có bounds (r1, c1, r2, c2)."""
@@ -880,7 +879,6 @@ def _merge_selected_word_cells() -> tuple[bool, str]:
     regions = st.session_state.get("word_grid_regions", {})
     involved_gids = {int(owner[r - 1][c - 1]) for (r, c) in expected_cells}
 
-    # Đảm bảo không cắt đôi một vùng đã gộp trước đó
     for gid in involved_gids:
         reg = regions.get(gid)
         if reg:
@@ -949,7 +947,6 @@ def _build_drawers_from_word_grid() -> tuple[list[str], int]:
     regions = st.session_state.get("word_grid_regions", {})
     n_cols = max(1, int(st.session_state.get("word_grid_cols", 1)))
 
-    # Sắp xếp theo dòng bắt đầu (r1), sau đó cột bắt đầu (c1)
     sorted_regs = sorted(regions.values(), key=lambda x: (x["r1"], x["c1"], x["id"]))
     drawers: list[str] = []
     for idx, reg in enumerate(sorted_regs, start=1):
@@ -970,6 +967,7 @@ def _build_drawers_from_word_grid() -> tuple[list[str], int]:
 
         drawers.append(f"{clean_prefix} {tag}")
     return drawers, n_cols
+
 
 def create_cabinet_with_drawers(
     tu_name: str,
@@ -1018,6 +1016,7 @@ def create_cabinet_with_drawers(
     st.session_state.cabinet_grid_cols = max(int(st.session_state.get("cabinet_grid_cols", 2)), n_col)
     _refresh_layout_df()
     return True, f"Đã tạo Tủ '{clean_tu}' với {len(created_drawers)} ngăn (bố trí {n_col} cột)."
+
 
 def add_single_drawer(
     tu_name: str,
@@ -1246,6 +1245,7 @@ def filter_by_columns_duckdb(
     out = query_sql(sql, params)
     return out.reset_index(drop=True), True, None
 
+
 def render_visual_map(
     active_cab: str | None = None,
     active_drw: str | None = None,
@@ -1325,7 +1325,6 @@ def render_visual_map(
         if cab_name == "Chưa phân tủ" and not ordered_drws:
             continue
 
-        # --- ĐOẠN CẬP NHẬT HỖ TRỢ GỘP DỌC (rowEnd) ---
         resolved_boxes = [span_lookup[d] if d in span_lookup else parse_drawer_box(d)[:3] for d in ordered_drws]
         explicit_cols = [max(c1, c2) for c1, c2, _ in resolved_boxes if c1 is not None and c2 is not None]
         explicit_rows = []
@@ -1386,7 +1385,6 @@ def render_visual_map(
                 "binders": binders,
             })
         cabinets_payload.append({"name": cab_name, "cols": max_c, "drawers": drawers_payload})
-        # --- HẾT ĐOẠN CẬP NHẬT ---
 
     component_dir = os.path.join(os.path.dirname(__file__), "cabinet_map_component")
     map_component = st.components.v1.declare_component("cabinet_map_interactive", path=component_dir)
@@ -1437,18 +1435,26 @@ def render_visual_map(
                 st.session_state.selected_map_drawer = new_drawer
                 st.rerun()
 
+
 # ==========================================
 # 4. THANH TRÊN: TẢI FILE MẪU / UPLOAD / TẢI FILE VỀ PC
 # ==========================================
-st.title("🗄️ Quản Lý & Định Vị Chứng Từ Lưu Trữ (Làm Việc Với File Excel PC)")
+st.title("🗄️ Quản Lý & Định Vị Chứng Từ Lưu Trữ")
 
-if "gsheet_url" not in st.session_state:
-    st.session_state.gsheet_url = ""
+secret_sheet_url = ""
+try:
+    secret_sheet_url = str(st.secrets.get("default_sheet_url", "") or "").strip()
+except Exception:
+    secret_sheet_url = ""
+
+query_sheet_url = str(st.query_params.get("sheet", "") or "").strip()
+default_gs_url = query_sheet_url or secret_sheet_url
+
+if "gsheet_url" not in st.session_state or not str(st.session_state.gsheet_url).strip():
+    st.session_state.gsheet_url = default_gs_url
 
 if "data_source_mode" not in st.session_state:
     st.session_state.data_source_mode = "Google Sheets"
-
-st.title("🗄️ Quản Lý & Định Vị Chứng Từ Lưu Trữ")
 
 mode_col, dl_tmpl_col = st.columns([2.6, 1.4])
 with mode_col:
@@ -1470,6 +1476,24 @@ with dl_tmpl_col:
 cur_df = st.session_state.voucher_df
 
 if source_mode == "Google Sheets":
+    if (
+        cur_df.empty
+        and st.session_state.gsheet_url
+        and not st.session_state.get("_auto_gsheet_loaded", False)
+    ):
+        st.session_state["_auto_gsheet_loaded"] = True
+        try:
+            with st.spinner("Đang tự động tải dữ liệu từ Google Sheets..."):
+                norm_df, layout_raw, sh_title = load_from_google_sheet(st.session_state.gsheet_url)
+                st.session_state.voucher_df = norm_df
+                sync_vouchers_to_duckdb(norm_df)
+                restore_cabinet_map_from_layout_and_db(layout_raw)
+                st.session_state.source_filename = f"[GSheet] {sh_title}"
+                cur_df = norm_df
+                st.rerun()
+        except Exception as e:
+            st.warning(f"Chưa tự tải được từ link mặc định: {e}")
+
     gs1, gs2, gs3 = st.columns([2.6, 1.0, 1.2])
     with gs1:
         gs_input = st.text_input(
@@ -1499,6 +1523,7 @@ if source_mode == "Google Sheets":
                 restore_cabinet_map_from_layout_and_db(layout_raw)
                 st.session_state.gsheet_url = gs_input.strip()
                 st.session_state.source_filename = f"[GSheet] {sh_title}"
+                st.session_state["_auto_gsheet_loaded"] = True
                 st.success(f"Đã tải dữ liệu từ Google Sheets: **{sh_title}**!")
                 st.rerun()
         except Exception as e:
@@ -1507,14 +1532,15 @@ if source_mode == "Google Sheets":
     if save_gs_clicked:
         try:
             with st.spinner("Đang cập nhật trực tiếp lên Google Sheets..."):
+                target_url = (gs_input or st.session_state.gsheet_url).strip()
                 sh_title = save_to_google_sheet(
-                    gs_input or st.session_state.gsheet_url,
+                    target_url,
                     cur_df,
                     st.session_state.get("layout_df", pd.DataFrame(columns=LAYOUT_COLS)),
                     st.session_state.get("temp_cabinet_map", {}),
                     default_cols=int(st.session_state.get("cabinet_grid_cols", 2)),
                 )
-                st.session_state.gsheet_url = (gs_input or st.session_state.gsheet_url).strip()
+                st.session_state.gsheet_url = target_url
                 st.success(f"Đã cập nhật trực tiếp 2 sheet `chung_tu` & `so_do_tu_ngan` lên **{sh_title}**!")
         except Exception as e:
             st.error(f"Lỗi khi lưu lên Google Sheets: {e}")
@@ -1820,7 +1846,6 @@ with tab_binders:
 
         temp_cabs = get_temp_cabinets()
 
-
     with st.container(border=True):
         if "word_grid_owner" not in st.session_state:
             _init_grid_builder_state(n_rows=6, n_cols=5)
@@ -1875,7 +1900,6 @@ with tab_binders:
                         st.session_state.word_grid_selected_cells = []
                         st.rerun()
 
-                # Cho phép chọn nhanh vùng hình chữ nhật (Từ Dòng/Cột -> Đến Dòng/Cột) hoặc tick từng ô
                 cur_r_cnt = len(st.session_state.word_grid_owner)
                 cur_c_cnt = len(st.session_state.word_grid_owner[0]) if cur_r_cnt else 1
                 with st.expander("⚡ Chọn nhanh vùng ô (kiểu kéo chuột bôi đen trong Word)", expanded=False):
@@ -1898,7 +1922,6 @@ with tab_binders:
                             ]
                             st.rerun()
 
-                # Thanh thao tác Merge / Unmerge giống Layout -> Merge Cells trong Word
                 m_b1, m_b2, m_info = st.columns([1.3, 1.3, 2.6])
                 with m_b1:
                     if st.button("🔀 Gộp ô đã chọn (Merge)", type="secondary", key="btn_wg_merge", use_container_width=True):
@@ -1921,7 +1944,6 @@ with tab_binders:
                 with m_info:
                     st.caption(f"Đang chọn **{len(sel_set)}** ô trên bảng lưới.")
 
-                # Hiển thị bảng lưới tương tác (mỗi ô tick để chọn gộp/tách)
                 owner = st.session_state.word_grid_owner
                 regions = st.session_state.word_grid_regions
                 new_sel_set = set(sel_set)
@@ -1957,7 +1979,6 @@ with tab_binders:
 
                 st.session_state.word_grid_selected_cells = sorted(new_sel_set)
 
-                # Danh sách các ngăn sau khi gộp để sửa tên ngăn trực tiếp trước khi lưu Tủ
                 st.markdown("**✏️ Đặt tên cho từng ngăn trên bảng lưới:**")
                 _recompute_regions_from_owner()
                 sorted_regs = sorted(
@@ -2016,11 +2037,6 @@ with tab_binders:
                     else:
                         st.error(msg)
 
-
-        
-
-
-        
         mgmt_left, mgmt_right = st.columns(2, border=True)
 
         with mgmt_left:
