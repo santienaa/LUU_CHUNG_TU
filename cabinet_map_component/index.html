@@ -34,7 +34,7 @@ body{
 .cabins{
   display:grid;
   grid-template-columns:repeat(2,minmax(0,1fr));
-  gap:calc(12px * var(--scale));
+  gap:calc(10px * var(--scale));
   align-items:start;
   padding:4px 2px 8px;
 }
@@ -46,7 +46,7 @@ body{
 .cab{
   border:1.5px solid #94a3b8;
   border-radius:14px;
-  padding:0 calc(11px * var(--scale)) calc(14px * var(--scale));
+  padding:0 calc(10px * var(--scale)) calc(12px * var(--scale));
   background:linear-gradient(180deg,#f1f5f9 0%,#f8fafc 52px,#eef3f8 100%);
   box-shadow:0 4px 14px rgba(15,23,42,0.06);
   min-width:0;
@@ -66,9 +66,9 @@ body{
   align-items:center;
   justify-content:center;
   gap:6px;
-  width:calc(100% + (22px * var(--scale)));
-  margin:0 calc(-11px * var(--scale)) calc(16px * var(--scale));
-  padding:calc(10px * var(--scale)) calc(14px * var(--scale));
+  width:calc(100% + (20px * var(--scale)));
+  margin:0 calc(-10px * var(--scale)) calc(14px * var(--scale));
+  padding:calc(9px * var(--scale)) calc(12px * var(--scale));
   background:linear-gradient(90deg,#e2e8f0 0%,#cbd5e1 100%);
   border-bottom:1px solid #cbd5e1;
   color:#0f172a;
@@ -84,12 +84,14 @@ body{
   color:#020617;
 }
 
-/* Lưới ngăn trong tủ: đồng bộ chiều rộng theo cột và chiều cao theo dòng */
+/* Lưới ngăn trong tủ:
+   - grid-auto-rows: auto -> mỗi dòng cao vừa đủ theo nội dung của CHÍNH DÒNG ĐÓ (tránh Ngăn D1.1 dư khoảng trắng)
+   - align-items: stretch + .drawer { height: 100% } -> các ngăn CÙNG 1 DÒNG luôn cao bằng nhau */
 .drawers{
   display:grid;
-  gap:calc(9px * var(--scale));
+  gap:calc(7px * var(--scale));
   margin-top:calc(4px * var(--scale));
-  grid-auto-rows:minmax(0,1fr);
+  grid-auto-rows:auto;
   align-items:stretch;
 }
 
@@ -97,7 +99,7 @@ body{
 .drawer{
   border:1px solid #b6c3d1;
   border-radius:10px;
-  padding:calc(6.5px * var(--scale)) calc(7px * var(--scale));
+  padding:calc(6px * var(--scale)) calc(6px * var(--scale));
   background:linear-gradient(180deg,#ffffff 0%,#f8fafc 100%);
   min-width:0;
   width:100%;
@@ -122,10 +124,10 @@ body{
 }
 
 .drawerhead{
-  font-size:calc(12.2px * var(--scale));
+  font-size:calc(12px * var(--scale));
   font-weight:700;
   color:#1e293b;
-  margin-bottom:calc(6px * var(--scale));
+  margin-bottom:calc(5px * var(--scale));
   padding-bottom:calc(3px * var(--scale));
   border-bottom:1px dashed #cbd5e1;
   overflow-wrap:anywhere;
@@ -143,12 +145,12 @@ body{
   flex:1 1 auto;
 }
 
-/* Khung cuốn */
+/* Khung cuốn: ưu tiên giữ 1 dòng cho gọn; nếu quá dài vẫn tự bẻ an toàn khi tới sàn scale */
 .binder{
   display:block;
-  font-size:calc(11px * var(--scale));
+  font-size:calc(10.5px * var(--scale));
   line-height:1.25;
-  padding:calc(3.5px * var(--scale)) calc(6.5px * var(--scale));
+  padding:calc(3px * var(--scale)) calc(5.5px * var(--scale));
   border:1px solid #d5dde7;
   border-radius:6px;
   background:linear-gradient(180deg,#ffffff 0%,#f8fafc 100%);
@@ -156,7 +158,8 @@ body{
   white-space:normal;
   overflow:visible;
   text-overflow:clip;
-  overflow-wrap:anywhere;
+  overflow-wrap:break-word;
+  word-break:normal;
   width:fit-content;
   max-width:100%;
   flex:0 0 auto;
@@ -183,7 +186,7 @@ body{
 
 .empty{
   grid-column:1 / -1;
-  font-size:calc(11px * var(--scale));
+  font-size:calc(10.5px * var(--scale));
   color:#94a3b8;
   font-style:italic;
   padding:2px 4px;
@@ -191,7 +194,7 @@ body{
 .hint{
   font-size:11px;
   color:#64748b;
-  margin-top:12px;
+  margin-top:10px;
 }
 </style>
 </head>
@@ -229,7 +232,7 @@ function applyBinderColumns(){
 
 /* Tự động giảm tỉ lệ font/spacing nếu có tủ bị tràn ngang trong cặp 2 tủ */
 function autoScaleToFit(){
-  const steps=[1,0.92,0.85,0.78,0.72];
+  const steps=[1,0.92,0.85,0.78,0.72,0.66];
   const rootEl=document.documentElement;
   for(const s of steps){
     rootEl.style.setProperty('--scale',String(s));
