@@ -864,38 +864,73 @@ def _build_cabinet_payload(cab_name, agg_map, ldf, base_cols_ui):
         })
     return {"name": cab_name, "cols": max_c, "drawers": drawers_payload}
 
+def _norm_cab_value(val: str) -> str:
+    s = " ".join(str(val or "").strip().split())
+    if not s or s.lower() in {"nan", "none", "chưa phân tủ", "chưa phân tủ, ngăn"}:
+        return "Chưa phân tủ"
+    return s
+
+
+def _norm_drawer_value(val: str) -> str:
+    s = " ".join(str(val or "").strip().split())
+    if not s or s.lower() in {"nan", "none", "chưa phân ngăn"}:
+        return "Chưa phân ngăn"
+    return s
+
 
 def _apply_moves(moves: list[dict], new_cab: str, new_drawer: str):
-    """Chuyển một hoặc nhiều cuốn; mỗi cuốn được xác định bằng tên + vị trí nguồn."""
+    """Chuyển một hoặc nhiều cuốn; khớp theo tên + tủ + ngăn (chuẩn hóa)."""
     df_now = st.session_state.get("voucher_df", pd.DataFrame()).copy()
     if df_now.empty or not moves:
         return
 
-    b_col = df_now["Tên Cuốn chứng từ"].fillna("").astype(str).str.strip()
-    tu_col = df_now["Tủ"].fillna("").astype(str).str.strip().replace("", "Chưa phân tủ")
-    ngan_col = df_now["Ngăn"].fillna("").astype(str).str.strip().replace("", "Chưa phân ngăn")
-    target_tu = "Chưa phân tủ" if new_cab == UNASSIGNED_CAB_TITLE else str(new_cab).strip()
-    target_ngan = "Chưa phân ngăn" if new_cab == UNASSIGNED_CAB_TITLE else str(new_drawer).strip()
+    b_norm = df_now["Tên Cuốn chứng từ"].fillna("").astype(str).map(_norm_key)
+    tu_norm = df_now["Tủ"].fillna("").astype(str).map(_norm_cab_value).map(_norm_key)
+    ngan_norm = df_now["Ngăn"].fillna("").astype(str).map(_norm_drawer_value).map(_norm_key)
+
+    target_tu = "Chưa phân tủ" if new_cab == UNASSIGNED_CAB_TITLE else _norm_cab_value(new_cab)
+    target_ngan = "Chưa phân ngăn" if new_cab == UNASSIGNED_CAB_TITLE else _norm_drawer_value(new_drawer)
     if not target_tu or not target_ngan:
         return
 
+    target_tu_k = _norm_key(target_tu)
+    target_ngan_k = _norm_key(target_ngan)
+
     changed_mask = pd.Series(False, index=df_now.index)
     seen = set()
+
     for item in moves:
         if not isinstance(item, dict):
             continue
-        b_name = str(item.get("binder", "")).strip()
-        old_cab = str(item.get("fromCabinet", "")).strip()
-        old_drawer = str(item.get("fromDrawer", "")).strip()
-        source_key = (b_name, old_cab, old_drawer)
-        if not b_name or source_key in seen or (old_cab, old_drawer) == (new_cab, new_drawer):
+        raw_binder = item.get("binder") if item.get("binder") is not None else item.get("name")
+        b_name = " ".join(str(raw_binder or "").strip().split())
+        if not b_name or b_name == "(Chưa đặt tên cuốn)":
             continue
-        seen.add(source_key)
 
-        if old_cab == UNASSIGNED_CAB_TITLE:
-            source_mask = b_col.eq(b_name) & ((tu_col == "Chưa phân tủ") | (ngan_col == "Chưa phân ngăn"))
+        raw_old_cab = item.get("fromCabinet") if "fromCabinet" in item else item.get("cabinet")
+        raw_old_drw = item.get("fromDrawer") if "fromDrawer" in item else item.get("drawer")
+        old_cab = UNASSIGNED_CAB_TITLE if str(raw_old_cab or "").strip() == UNASSIGNED_CAB_TITLE else _norm_cab_value(raw_old_cab)
+        old_drawer = _norm_drawer_value(raw_old_drw)
+
+        src_key = (_norm_key(b_name), _norm_key(old_cab), _norm_key(old_drawer))
+        if src_key in seen:
+            continue
+        seen.add(src_key)
+
+        if old_cab == UNASSIGNED_CAB_TITLE or _norm_key(old_cab) == _norm_key("Chưa phân tủ"):
+            source_mask = b_norm.eq(_norm_key(b_name)) & (
+                tu_norm.eq(_norm_key("Chưa phân tủ")) | ngan_norm.eq(_norm_key("Chưa phân ngăn"))
+            )
         else:
-            source_mask = b_col.eq(b_name) & tu_col.eq(old_cab) & ngan_col.eq(old_drawer)
+            source_mask = (
+                b_norm.eq(_norm_key(b_name))
+                & tu_norm.eq(_norm_key(old_cab))
+                & ngan_norm.eq(_norm_key(old_drawer))
+            )
+
+        # Bỏ qua nếu đích trùng hệt nguồn của chính cuốn này
+        if old_cab != UNASSIGNED_CAB_TITLE and (_norm_key(old_cab), _norm_key(old_drawer)) == (target_tu_k, target_ngan_k):
+            continue
         changed_mask |= source_mask
 
     if changed_mask.any():
@@ -906,7 +941,6 @@ def _apply_moves(moves: list[dict], new_cab: str, new_drawer: str):
         st.session_state.selected_map_cabinet = None
         st.session_state.selected_map_drawer = None
         st.rerun()
-
 
 def render_visual_map(
     active_cab: str | None = None,
