@@ -5,8 +5,11 @@
 body{margin:0;font-family:Arial,sans-serif;color:#172033;background:transparent;overflow-x:auto}
 .bar{display:flex;gap:8px;align-items:center;margin-bottom:8px;font-size:12px}
 .btn{border:1px solid #cbd5e1;background:#fff;border-radius:6px;padding:2px 8px;cursor:pointer;font-size:11px}
-.cabins{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px;align-items:start}
-.cab{border:1.5px solid #cbd5e1;border-radius:12px;padding:9px 10px;background:linear-gradient(145deg,#f8fafc,#eef3f8);min-width:0;width:fit-content;max-width:100%}
+.cabins{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-start;align-content:flex-start}
+.cab{border:1.5px solid #cbd5e1;border-radius:12px;padding:9px 10px;background:linear-gradient(145deg,#f8fafc,#eef3f8);min-width:0;width:fit-content;max-width:100%;flex:0 0 auto}
+const cab=document.createElement('section');
+cab.className='cab';
+cab.style.maxWidth='100%';
 .cabtitle{text-align:center;font-weight:700;padding:2px 4px 7px;border-bottom:1px solid #d5dde7;margin-bottom:8px;overflow-wrap:anywhere}
 .drawers{display:grid;gap:6px;align-items:start}
 .drawer{border:1px solid #aab8c8;border-radius:8px;padding:5px 6px;background:linear-gradient(135deg,#eaf0f6,#f8fafc);min-width:0;width:fit-content;max-width:100%;display:flex;flex-direction:column}
@@ -34,7 +37,7 @@ function prunePicked(){const valid=new Set();(dataCur.cabinets||[]).forEach(c=>(
 function render(d){dataCur=d||{};prunePicked();const root=document.getElementById('root');root.innerHTML='';
 if(picked.length){const bar=document.createElement('div');bar.className='bar';bar.innerHTML=`<span>Đã chọn <b>${picked.length}</b> cuốn</span>`;const clr=document.createElement('button');clr.className='btn';clr.textContent='Bỏ chọn';clr.onclick=()=>{picked=[];render(dataCur);send({action:'clear_select'})};bar.append(clr);root.append(bar)}
 const gridCabs=document.createElement('div');gridCabs.className='cabins';
-(dataCur.cabinets||[]).forEach(c=>{const cab=document.createElement('section');cab.className='cab';const cols=Math.max(1,Number(c.cols)||1);if(cols>=3)cab.style.gridColumn='1 / -1';
+(dataCur.cabinets||[]).forEach(c=>{const cab=document.createElement('section');cab.className='cab';const cols=Math.max(1,Number(c.cols)||1);
 const t=document.createElement('div');t.className='cabtitle';t.textContent='🗄️ '+c.name;cab.append(t);
 const g=document.createElement('div');g.className='drawers';
 const minW=Math.max(110,Math.min(260,Math.max(...(c.drawers||[]).map(dr=>{const sp=Math.max(1,(dr.colEnd||dr.colStart||1)-(dr.colStart||1)+1);const mx=Math.max(String(dr.label||'').length,...(dr.binders||[]).map(x=>Math.min(String(x.name||'').length,34)));return Math.ceil(mx/sp)*6.2+28}),16)));
